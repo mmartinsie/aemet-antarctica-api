@@ -5,6 +5,7 @@ import time
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import pandas as pd
 import pytest
 from factories import rows_between
 
@@ -118,18 +119,29 @@ def test_utc_days_of_a_range() -> None:
     assert utc_days(utc(2024, 1, 15), utc(2024, 1, 17)) == [date(2024, 1, 15), date(2024, 1, 16)]
 
 
-def test_download_ranges_group_consecutive_days_up_to_one_month() -> None:
+def test_download_ranges_take_up_to_one_month_per_call() -> None:
+    # Day 4 is already cached, but days 1-5 still go in one call.
     days = [date(2024, 1, 1), date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 5)]
-    assert download_ranges(days) == [
-        (utc(2024, 1, 1), utc(2024, 1, 4)),
-        (utc(2024, 1, 5), utc(2024, 1, 6)),
-    ]
+    assert download_ranges(days) == [(utc(2024, 1, 1), utc(2024, 1, 6))]
 
     forty_days = [date(2024, 1, 1) + timedelta(days=i) for i in range(40)]
     assert download_ranges(forty_days) == [
         (utc(2024, 1, 1), utc(2024, 2, 1)),
         (utc(2024, 2, 1), utc(2024, 2, 10)),
     ]
+
+
+def test_scattered_days_never_multiply_the_calls() -> None:
+    # Every other day of a leap year (183 days to download): one call per month, not 183.
+    every_other_day = [date(2024, 1, 1) + timedelta(days=i) for i in range(0, 366, 2)]
+
+    calls = download_ranges(every_other_day)
+
+    assert len(calls) <= 13
+    for start, end in calls:  # none longer than one month (AEMET's limit)
+        assert end <= (pd.Timestamp(start) + pd.DateOffset(months=1)).to_pydatetime()
+    downloaded = {day for start, end in calls for day in utc_days(start, end)}
+    assert set(every_other_day) <= downloaded
 
 
 # --- Building the dataset through the cache -----------------------------------------

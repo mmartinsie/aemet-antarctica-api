@@ -7,7 +7,7 @@ AEMET updates its data only a few times per day, so we never ask it for data we 
 have. For each request the service:
   1. Lists the UTC days the request touches (days that have not started yet are skipped).
   2. Finds the days never downloaded or no longer fresh (see CachePolicy).
-  3. Downloads only those, consecutive days together, at most one month per call.
+  3. Downloads them in calls of at most one month: never more calls than months asked.
   4. Reads the measurements from the store and builds the dataset.
 
 High availability: if AEMET fails but the store has the days (even expired), we serve
@@ -120,18 +120,23 @@ def split_range(start: datetime, end: datetime) -> list[tuple[datetime, datetime
 
 
 def download_ranges(days: list[date]) -> list[tuple[datetime, datetime]]:
-    """Group days into AEMET calls: consecutive days together, at most one month each."""
-    runs: list[list[date]] = []
+    """Group the days to download into AEMET calls of at most one month each.
+
+    A call starts at the first day still to download and takes every day to download up to
+    one month later, even with cached days in between (they are simply downloaded again).
+    So gaps spread over a range never multiply the calls: one month of days costs one call,
+    and a 366-day request at most 13.
+    """
+    calls: list[tuple[datetime, datetime]] = []
+    limit = datetime.min.replace(tzinfo=UTC)  # where the current call reaches one month
     for day in sorted(days):
-        if runs and day == runs[-1][-1] + ONE_DAY:
-            runs[-1].append(day)
+        start, end = day_start(day), day_start(day + ONE_DAY)
+        if end <= limit:
+            calls[-1] = (calls[-1][0], end)  # the current call grows to this day
         else:
-            runs.append([day])
-    return [
-        chunk
-        for run in runs
-        for chunk in split_range(day_start(run[0]), day_start(run[-1] + ONE_DAY))
-    ]
+            calls.append((start, end))
+            limit = (pd.Timestamp(start) + MAX_CHUNK).to_pydatetime()
+    return calls
 
 
 def _utc_now() -> datetime:

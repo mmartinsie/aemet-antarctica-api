@@ -188,8 +188,8 @@ What happens on a request:
 1. `api.py` reads `start` and `end` in the user's time zone (`timezones.py`), rejects
    impossible or ambiguous times, checks the range and moves it to complete station periods.
 2. `service.py` lists the UTC days the range needs. Days that are missing from the cache, or
-   expired, are downloaded from AEMET (consecutive days together, at most one month per call,
-   one download at a time per station), cleaned and saved.
+   expired, are downloaded from AEMET (in calls of at most one month, never more calls than
+   months asked, one download at a time per station), cleaned and saved.
 3. The range is read from SQLite, and `processing.py` keeps [start, end), aggregates on the
    station's calendar and writes Madrid times.
 
@@ -252,7 +252,7 @@ calls (16 and 17 December 2026); each one is handled in the code and covered by 
 |---|---|---|
 | **Answers in two steps**: an envelope with a `datos` URL (signed, it expires), then the data at that URL | The client does both steps in one call and never stores the URL | `test_two_step_flow_returns_rows_and_sends_key` |
 | **Errors come with HTTP 200**: the real code is the `estado` field | `estado` is read on every answer: 404 = no data, 401 = bad key (`502`), 429 = quota (`503`), 400 = our bug, logged as an error (`502`), anything else = `502` | `test_envelope_400_is_a_response_error`, `test_envelope_429_means_unavailable`, `test_unexpected_envelope_raises_response_error` |
-| **One month at most per call** (`estado` 400) | Ranges are split into calendar months in UTC: at most 13 calls for the 366-day limit, and only for days the cache lacks | `test_long_range_is_split_by_month`, `test_months_are_counted_in_utc`, `test_download_ranges_group_consecutive_days_up_to_one_month` |
+| **One month at most per call** (`estado` 400) | Ranges are split into calendar months in UTC: at most 13 calls for the 366-day limit, and only for days the cache lacks; days to download that are spread over a month share one call | `test_long_range_is_split_by_month`, `test_months_are_counted_in_utc`, `test_download_ranges_take_up_to_one_month_per_call`, `test_scattered_days_never_multiply_the_calls` |
 | **End before start, or a date without the `UTC` suffix** (`estado` 400, with a badly written message) | Our API checks the range first (`422` with a clear message); dates always go to AEMET in UTC as `AAAA-MM-DDTHH:MM:SSUTC` | `test_invalid_parameters_give_422_with_a_clear_message`, `test_dates_are_sent_to_aemet_in_utc` |
 | **"No data" is ambiguous**: a future date and a station that does not exist both give `estado` 404 | Only the two valid station ids can be sent, and days that have not started are never requested, so a 404 can only mean "no data": an empty result | `test_no_data_returns_empty_list`, `test_days_that_have_not_started_are_not_requested`, `test_values_outside_the_allowed_lists_give_422` |
 | **`fhora` is in UTC** (`2024-01-15T00:10:00Z`), every 10 minutes. Checked: at Juan Carlos I the solar radiation curve (`radWM2`) is centred at 16:08 in `fhora`, and solar noon there is about 16:10 UTC | Read as UTC, stored in UTC, written in Madrid time with the offset | `test_returns_measurements_in_madrid_time` |
@@ -279,7 +279,9 @@ and the app must keep working during business hours.
 
 - **What is stored:** the clean 10-minute measurements, by station and UTC instant, plus which
   UTC days were downloaded and when. Each request downloads only the days the cache lacks or
-  that have expired, so a range that overlaps an earlier one only costs the new days.
+  that have expired, so a range that overlaps an earlier one only costs the new days. Days to
+  download within one month share one call, even with cached days between them, so a request
+  never makes more AEMET calls than the months it covers (13 at most).
 - **Freshness:** a day downloaded when it was already 3 days old, with all its 144
   measurements, is final and is never downloaded again. Any other day expires after 3 hours:
   recent days, and old days that are empty or incomplete, because AEMET can publish months
@@ -346,7 +348,7 @@ Docker, where nginx forwards `/api`).
 ## Tests and continuous integration
 
 ```bash
-cd backend && pytest && ruff check . && ruff format --check .    # 129 tests
+cd backend && pytest && ruff check . && ruff format --check .    # 130 tests
 cd frontend && npm test && npm run build                         # 48 tests, type check, build
 ```
 

@@ -145,11 +145,16 @@ One entry per important decision: context, options, choice and reason.
   downloaded, by arbitrary intervals, by month or by day.
 - **Choice:** clean measurements in `measurements` (key: AEMET station id + UTC instant) and one
   row per downloaded UTC day in `downloaded_days`. A request downloads only its missing or expired
-  days, consecutive days together, at most one month per call. Data is cleaned once, before saving.
+  days, in calls of at most one month: each call takes every day to download up to one month
+  after its first one, even with cached days in between. Data is cleaned once, before saving.
 - **Reason:** requests overlap (other start, other aggregation), so caching responses would
   download the same data again and again. Days give precise freshness without interval
   arithmetic. A downloaded day without rows is remembered too, so a gap at AEMET is not asked
-  again on every request (only once it expires: see the next decision).
+  again on every request (only once it expires: see the next decision). Calls by month window
+  (found in a review): grouping only consecutive days would make one call per gap, so days
+  spread over a range (incomplete days, for example) could cost dozens of calls; now a request
+  costs at most one call per month (13 for 366 days), at the price of downloading some cached
+  days again.
 
 ## Cache freshness
 
