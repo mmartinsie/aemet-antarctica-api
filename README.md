@@ -33,7 +33,8 @@ data AEMET had published.*
 10. [Main decisions](#main-decisions)
 11. [Assumptions and limitations](#assumptions-and-limitations)
 12. [Improvements for a long-term version](#improvements-for-a-long-term-version)
-13. [Project structure](#project-structure)
+13. [How I worked with AI](#how-i-worked-with-ai)
+14. [Project structure](#project-structure)
 
 ## Quick start
 
@@ -456,9 +457,25 @@ For the platform:
 - Locked Python dependencies, GitHub Actions pinned by commit, images published by the
   pipeline and deployed automatically, and browser end-to-end tests of the page.
 
+## How I worked with AI
+
+I built this app with Claude Code, an AI coding assistant, as a pair programmer. It worked
+under the rules in [`CLAUDE.md`](CLAUDE.md), the brief it read in every session:
+
+- small steps, each one explained before it was written: the options and the reason for the
+  choice;
+- every important decision written down in [`docs/DECISIONS.md`](docs/DECISIONS.md);
+- tests that never call AEMET, and facts about AEMET checked with real calls, never invented;
+- the AEMET key never shown to the assistant: a small local script stores it and gives it only
+  to the command that needs it.
+
+The published `CLAUDE.md` is lightly edited: I removed the company's name, what the interviewer
+told me by email and the day-to-day status notes.
+
 ## Project structure
 
 ```
+CLAUDE.md              The brief for Claude Code (see "How I worked with AI")
 compose.yaml           Docker Compose: services api and web, volume for the cache
 .github/workflows/
   ci.yml               Continuous integration (GitHub Actions)
