@@ -148,6 +148,14 @@ def test_unexpected_envelope_raises_response_error() -> None:
         client.fetch_antarctica(Station.JUAN_CARLOS_I, START, END)
 
 
+@pytest.mark.parametrize("envelope", [[], ["oops"], "text", 42, None])
+def test_envelope_that_is_not_an_object_raises_response_error(envelope) -> None:
+    client, _ = make_client(lambda r: aemet_json(envelope))
+
+    with pytest.raises(AemetResponseError):
+        client.fetch_antarctica(Station.JUAN_CARLOS_I, START, END)
+
+
 def test_invalid_json_raises_response_error() -> None:
     client, _ = make_client(lambda r: httpx.Response(200, content=b"<html>oops</html>"))
 

@@ -49,13 +49,36 @@ def test_returns_measurements_in_madrid_time(client: TestClient) -> None:
     assert body["count"] == 12  # 2 hours of 10-minute data, end excluded
     assert body["data"][0]["Datetime"] == "2024-01-15T00:00:00+01:00"
     assert body["data"][0]["Station"] == "Meteo Station Juan Carlos I"  # not AEMET's label
+    # Without aggregation, the period is the requested one.
+    assert body["period_start"] == "2024-01-15T00:00:00+01:00"
+    assert body["period_end"] == "2024-01-15T02:00:00+01:00"
+
+
+def test_daily_aggregation_returns_complete_station_days(client, source) -> None:
+    params = {**BASE, "end": "2024-01-17T00:00:00", "aggregation": "daily"}
+
+    body = client.get(URL, params=params).json()
+
+    # Madrid dates 15 and 16 -> station days 15 and 16 (00:00 there = 04:00 in Madrid).
+    assert body["period_start"] == "2024-01-15T04:00:00+01:00"
+    assert body["period_end"] == "2024-01-17T04:00:00+01:00"
+    assert [r["Datetime"] for r in body["data"]] == [
+        "2024-01-15T04:00:00+01:00",
+        "2024-01-16T04:00:00+01:00",
+    ]
+    # AEMET is asked for the complete days, not for the Madrid range.
+    start, end = source.calls[0]
+    assert (start.isoformat(), end.isoformat()) == (
+        "2024-01-15T03:00:00+00:00",
+        "2024-01-17T03:00:00+00:00",
+    )
 
 
 def test_location_changes_how_start_and_end_are_read(client, source) -> None:
     client.get(URL, params={**BASE, "location": "-03:00"})
 
     start, _ = source.calls[0]
-    assert start.isoformat() == "2024-01-15T00:00:00-03:00"
+    assert start.isoformat() == "2024-01-15T03:00:00+00:00"  # 00:00 at -03:00, sent in UTC
 
 
 def test_several_data_types(client: TestClient) -> None:
@@ -63,7 +86,8 @@ def test_several_data_types(client: TestClient) -> None:
 
     record = client.get(URL, params=params).json()["data"][0]
 
-    assert set(record) == {"Station", "Datetime", "Speed (m/s)", "Temperature (ºC)"}
+    # Always in the same order (temperature, pressure, speed), whatever the request order.
+    assert list(record) == ["Station", "Datetime", "Temperature (ºC)", "Speed (m/s)"]
 
 
 def test_hourly_aggregation(client: TestClient) -> None:
@@ -80,6 +104,7 @@ def test_hourly_aggregation(client: TestClient) -> None:
         ({"location": "Mars/Olympus"}, "Unknown time zone"),
         ({"start": "2024-03-31T02:30:00", "end": "2024-03-31T05:00:00"}, "does not exist"),
         ({"start": "2024-01-15T00:00:00+02:00"}, "without offset"),
+        ({"aggregation": "daily"}, "too short"),  # BASE covers only two hours
     ],
 )
 def test_invalid_parameters_give_422_with_a_clear_message(client, params, message) -> None:

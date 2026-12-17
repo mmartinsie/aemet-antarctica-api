@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from factories import rows_between
 
@@ -32,6 +33,15 @@ def test_long_range_is_split_by_month() -> None:
         (utc(2024, 2, 10), utc(2024, 3, 10)),
         (utc(2024, 3, 10), utc(2024, 3, 20)),
     ]
+
+
+def test_months_are_counted_in_utc() -> None:
+    # Counted in Madrid, 10 Oct -> 10 Nov is one month and one hour in UTC (DST ends).
+    madrid = ZoneInfo("Europe/Madrid")
+    start = datetime(2024, 10, 10, tzinfo=madrid)
+    end = datetime(2024, 11, 20, tzinfo=madrid)
+
+    assert split_range(start, end)[0] == (utc(2024, 10, 9, 22), utc(2024, 11, 9, 22))
 
 
 def test_month_end_is_clamped() -> None:

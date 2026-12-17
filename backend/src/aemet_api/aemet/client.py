@@ -76,6 +76,8 @@ class AemetClient:
         logger.info("AEMET request station=%s start=%s end=%s", station.name, start, end)
 
         envelope = self._get_json(path)
+        if not isinstance(envelope, dict):
+            raise AemetResponseError("AEMET envelope is not a JSON object")
         status = envelope.get("estado")
 
         if status == 404:

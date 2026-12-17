@@ -9,7 +9,7 @@ without touching the API or the client.
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 import pandas as pd
@@ -35,16 +35,21 @@ class MeasurementSource(Protocol):
 @dataclass(frozen=True)
 class MeasurementQuery:
     station: Station
-    start: datetime  # timezone-aware
+    start: datetime  # timezone-aware; with an aggregation, aligned with align_to_periods
     end: datetime  # timezone-aware, exclusive
     aggregation: Aggregation = Aggregation.NONE
     data_types: list[DataType] = field(default_factory=list)
 
 
 def split_range(start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
-    """Split [start, end) into consecutive chunks of at most one calendar month."""
+    """Split [start, end) into consecutive chunks of at most one calendar month, in UTC.
+
+    AEMET reads the dates in UTC, so we count the months in UTC too. A month counted in a
+    zone with DST is one hour longer in UTC when it crosses the October change, and AEMET
+    could reject it as longer than one month.
+    """
     chunks = []
-    current = start
+    current, end = start.astimezone(UTC), end.astimezone(UTC)
     while current < end:
         chunk_end = min((pd.Timestamp(current) + MAX_CHUNK).to_pydatetime(), end)
         chunks.append((current, chunk_end))

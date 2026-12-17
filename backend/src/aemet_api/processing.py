@@ -49,8 +49,9 @@ OUTPUT_FIELDS: dict[DataType, str] = {
     DataType.SPEED: "Speed (m/s)",
 }
 
-# pandas resample rules. "MS" = month start, so each bucket is labelled by its first day.
-_RESAMPLE_RULES = {Aggregation.HOURLY: "1h", Aggregation.DAILY: "1D", Aggregation.MONTHLY: "MS"}
+# pandas resample rules for the station's calendar. "MS" = month start, so each bucket is
+# labelled by its first day.
+_RESAMPLE_RULES = {Aggregation.DAILY: "1D", Aggregation.MONTHLY: "MS"}
 
 
 def clean_rows(rows: Iterable[dict[str, Any]]) -> pd.DataFrame:
@@ -60,7 +61,12 @@ def clean_rows(rows: Iterable[dict[str, Any]]) -> pd.DataFrame:
     Bad values become NaN; rows with an unreadable timestamp are dropped.
     """
     columns = list(SOURCE_FIELDS.values())
-    df = pd.DataFrame(list(rows))
+    rows = list(rows)
+    records = [row for row in rows if isinstance(row, dict)]
+    if len(records) < len(rows):
+        logger.warning("Dropped %d rows that are not JSON objects", len(rows) - len(records))
+
+    df = pd.DataFrame(records)
     if df.empty or "fhora" not in df.columns:
         return pd.DataFrame(columns=columns, index=pd.DatetimeIndex([], tz="UTC", name="time"))
 
@@ -85,6 +91,62 @@ def clean_rows(rows: Iterable[dict[str, Any]]) -> pd.DataFrame:
     return df.set_index("time").sort_index()[columns]
 
 
+def align_to_periods(
+    start: datetime, end: datetime, aggregation: Aggregation, station_tz: tzinfo
+) -> tuple[datetime, datetime]:
+    """Move both ends of [start, end) to the nearest boundary of the aggregation periods.
+
+    With an aggregation, every output row must be a complete period of the station (an
+    hour, or a day or month of its local calendar), so that all the means are comparable.
+    Each end moves to the nearest boundary (forward when exactly in the middle): in
+    practice, a period is kept when most of it is inside the requested range.
+
+    Example: 2024-01-15 00:00 -> 2024-01-17 00:00 in Madrid, daily, becomes the station
+    days 15 and 16 (00:00 at the station = 04:00 in Madrid in winter).
+
+    Without aggregation the range does not change. Otherwise the result is in UTC and
+    can be empty (start == end) when the range is too short: the caller decides.
+    """
+    if aggregation is Aggregation.NONE:
+        return start, end
+    return (
+        _nearest_boundary(start, aggregation, station_tz),
+        _nearest_boundary(end, aggregation, station_tz),
+    )
+
+
+def _nearest_boundary(instant: datetime, aggregation: Aggregation, tz: tzinfo) -> datetime:
+    ts = pd.Timestamp(instant)
+    previous, following = _period_around(ts, aggregation, tz)
+    nearest = previous if ts - previous < following - ts else following
+    return nearest.tz_convert("UTC").to_pydatetime()
+
+
+def _period_around(
+    ts: pd.Timestamp, aggregation: Aggregation, tz: tzinfo
+) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """Start and end of the aggregation period that contains `ts`."""
+    if aggregation is Aggregation.HOURLY:
+        # The station's offset is a whole number of hours, so its hours are UTC hours.
+        start = ts.tz_convert("UTC").floor("h")
+        return start, start + pd.Timedelta(hours=1)
+
+    # Days and months start at local midnight. We work on the wall clock and then attach
+    # the zone, like pandas' resample does: a midnight skipped by a DST change (Palmer,
+    # before 2016) moves to the first valid time, 01:00.
+    midnight = ts.tz_convert(tz).tz_localize(None).normalize()
+    if aggregation is Aggregation.MONTHLY:
+        midnight = midnight.replace(day=1)
+        following = midnight + pd.DateOffset(months=1)
+    else:
+        following = midnight + pd.Timedelta(days=1)
+    return _at_station(midnight, tz), _at_station(following, tz)
+
+
+def _at_station(wall_clock: pd.Timestamp, tz: tzinfo) -> pd.Timestamp:
+    return wall_clock.tz_localize(tz, ambiguous=True, nonexistent="shift_forward")
+
+
 def build_dataset(
     rows: Iterable[dict[str, Any]],
     *,
@@ -105,7 +167,8 @@ def build_dataset(
       one request starts the next one, so it is never counted twice.
     * `data_types` empty means all three (requirement 5f).
     * Hourly buckets are the same in any zone with whole-hour offsets. Daily and
-      monthly buckets follow the station's local calendar (requirement 5e).
+      monthly buckets follow the station's local calendar (requirement 5e). For
+      complete buckets, pass a range aligned with `align_to_periods`.
     * Every "Datetime" is shown in Europe/Madrid with its offset (requirement 8).
     """
     selected = data_types or list(DataType)
@@ -119,13 +182,26 @@ def build_dataset(
     values = df[source_cols]
 
     if aggregation is not Aggregation.NONE:
-        local = values.tz_convert(station_tz)
-        values = local.resample(_RESAMPLE_RULES[aggregation]).mean()
-        # A bucket with no valid measurement at all is a gap, not a value: drop it.
-        values = values.dropna(how="all")
+        values = _aggregate(values, aggregation, station_tz)
 
     values = values.tz_convert(output_tz)
     return [_to_record(ts, row, station_name, selected) for ts, row in values.iterrows()]
+
+
+def _aggregate(values: pd.DataFrame, aggregation: Aggregation, tz: tzinfo) -> pd.DataFrame:
+    """Mean of the valid measurements per period. `values` is indexed by UTC time."""
+    if aggregation is Aggregation.HOURLY:
+        # The station's offset is a whole number of hours, so its hours are UTC hours.
+        means = values.resample("1h").mean()
+    else:
+        # Group on the station's wall clock: a day is its calendar day, even when a DST
+        # change makes it 23 or 25 hours long (Palmer, before 2016). Grouping on the
+        # zone-aware index fails when a day starts at a midnight that DST skipped.
+        wall_clock = values.tz_convert(tz).tz_localize(None)
+        means = wall_clock.resample(_RESAMPLE_RULES[aggregation]).mean()
+        means.index = means.index.tz_localize(tz, ambiguous=True, nonexistent="shift_forward")
+    # A bucket with no valid measurement at all is a gap, not a value: drop it.
+    return means.dropna(how="all")
 
 
 def _to_record(

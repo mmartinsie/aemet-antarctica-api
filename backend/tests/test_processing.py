@@ -5,8 +5,15 @@ from datetime import UTC, datetime
 import pytest
 from factories import make_rows
 
-from aemet_api.processing import Aggregation, DataType, build_dataset, clean_rows
+from aemet_api.processing import (
+    Aggregation,
+    DataType,
+    align_to_periods,
+    build_dataset,
+    clean_rows,
+)
 from aemet_api.stations import SOUTH_SHETLANDS_TZ
+from aemet_api.timezones import MADRID, localize
 
 STATION_NAME = "Meteo Station Juan Carlos I"
 
@@ -25,6 +32,14 @@ def build(rows, start, end, aggregation=Aggregation.NONE, data_types=None):
 
 def utc(*args: int) -> datetime:
     return datetime(*args, tzinfo=UTC)
+
+
+def madrid(*args: int) -> datetime:
+    return localize(datetime(*args), MADRID)
+
+
+def align(start, end, aggregation):
+    return align_to_periods(start, end, aggregation, SOUTH_SHETLANDS_TZ)
 
 
 # --- Cleaning: the "bugs" found in the real AEMET data -----------------------------
@@ -54,6 +69,12 @@ def test_unreadable_timestamps_are_dropped() -> None:
     rows[0]["fhora"] = "not a date"
 
     assert len(clean_rows(rows)) == 1
+
+
+def test_rows_that_are_not_objects_are_dropped() -> None:
+    rows = [*make_rows(utc(2024, 1, 15), 2), "garbage", None, 42, ["x"]]
+
+    assert len(clean_rows(rows)) == 2
 
 
 def test_missing_sensor_field_gives_null() -> None:
@@ -155,6 +176,75 @@ def test_monthly_bucket_starts_at_station_midnight() -> None:
         "2024-01-01T04:00:00+01:00",
         "2024-02-01T04:00:00+01:00",
     ]
+
+
+# --- Complete periods: align_to_periods ------------------------------------------------
+
+
+def test_no_aggregation_keeps_the_range() -> None:
+    start, end = madrid(2024, 1, 15, 10, 20), madrid(2024, 1, 15, 11, 40)
+
+    assert align(start, end, Aggregation.NONE) == (start, end)
+
+
+def test_madrid_dates_become_the_same_station_days() -> None:
+    # Madrid 00:00 = 20:00 of the day before at the station: nearest midnight is the next.
+    start, end = align(madrid(2024, 1, 15), madrid(2024, 1, 17), Aggregation.DAILY)
+
+    # 00:00 at the station (UTC-3) = 03:00 UTC.
+    assert (start, end) == (utc(2024, 1, 15, 3), utc(2024, 1, 17, 3))
+
+
+def test_madrid_months_become_the_same_station_months() -> None:
+    # The end is in summer time in Madrid (+02:00): 00:00 = 19:00 of 31 March at the station.
+    start, end = align(madrid(2024, 1, 1), madrid(2024, 4, 1), Aggregation.MONTHLY)
+
+    assert (start, end) == (utc(2024, 1, 1, 3), utc(2024, 4, 1, 3))
+
+
+def test_a_month_is_kept_only_if_most_of_it_is_in_the_range() -> None:
+    # 20 Jan -> 10 Mar: less than half of January and of March is inside.
+    start, end = align(madrid(2024, 1, 20), madrid(2024, 3, 10), Aggregation.MONTHLY)
+
+    assert (start, end) == (utc(2024, 2, 1, 3), utc(2024, 3, 1, 3))
+
+
+def test_hourly_rounds_to_the_nearest_hour_forward_in_the_middle() -> None:
+    start, end = align(utc(2024, 1, 15, 10, 20), utc(2024, 1, 15, 12, 30), Aggregation.HOURLY)
+
+    assert (start, end) == (utc(2024, 1, 15, 10), utc(2024, 1, 15, 13))
+
+
+def test_too_short_range_becomes_empty() -> None:
+    # Two hours cannot hold most of a station day.
+    start, end = align(madrid(2024, 1, 15, 10), madrid(2024, 1, 15, 12), Aggregation.DAILY)
+
+    assert start == end
+
+
+def test_aligned_range_gives_complete_daily_buckets() -> None:
+    start, end = align(madrid(2024, 1, 15), madrid(2024, 1, 17), Aggregation.DAILY)
+    rows = make_rows(utc(2024, 1, 14), 4 * 144)  # data from 14 to 18 January
+
+    records = build(rows, start, end, Aggregation.DAILY)
+
+    assert [r["Datetime"] for r in records] == [
+        "2024-01-15T04:00:00+01:00",
+        "2024-01-16T04:00:00+01:00",
+    ]
+
+
+def test_old_station_dst_day_without_midnight() -> None:
+    # Before 2016 the station changed its clock. On 2014-09-07 it jumped from 00:00 (-04)
+    # to 01:00 (-03), so that day starts at 01:00 (= 04:00 UTC) and lasts 23 hours.
+    # If our boundary did not match the buckets of pandas, a partial bucket would appear.
+    start, end = align(utc(2014, 9, 7, 2), utc(2014, 9, 8, 12), Aggregation.DAILY)
+    rows = make_rows(utc(2014, 9, 5), 4 * 144)
+
+    records = build(rows, start, end, Aggregation.DAILY)
+
+    assert (start, end) == (utc(2014, 9, 7, 4), utc(2014, 9, 8, 3))
+    assert len(records) == 1
 
 
 # --- Daylight saving time in the output (requirement 9) ------------------------------

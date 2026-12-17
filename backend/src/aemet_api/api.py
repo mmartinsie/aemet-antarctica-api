@@ -6,12 +6,12 @@ from typing import Annotated, Any
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from aemet_api.aemet.client import AemetClient
 from aemet_api.aemet.errors import AemetAuthError, AemetResponseError, AemetUnavailableError
 from aemet_api.config import Settings, get_settings
-from aemet_api.processing import Aggregation, DataType
+from aemet_api.processing import Aggregation, DataType, align_to_periods
 from aemet_api.service import MeasurementQuery, MeasurementService
 from aemet_api.stations import Station
 from aemet_api.timezones import MADRID, InvalidTimeError, localize, parse_timezone
@@ -20,11 +20,15 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["measurements"])
 
+_PERIOD_NAMES = {Aggregation.HOURLY: "hour", Aggregation.DAILY: "day", Aggregation.MONTHLY: "month"}
+
 
 class MeasurementsResponse(BaseModel):
     station: str
     aggregation: Aggregation
     timezone: str
+    period_start: datetime = Field(description="Start of the period actually covered (Madrid)")
+    period_end: datetime = Field(description="End of the period actually covered, exclusive")
     count: int
     data: list[dict[str, Any]]
 
@@ -62,7 +66,13 @@ def get_measurements(
         str | None,
         Query(description="Time zone of start/end: 'Europe/Berlin' or '+02:00'. Default: Madrid"),
     ] = None,
-    aggregation: Annotated[Aggregation, Query()] = Aggregation.NONE,
+    aggregation: Annotated[
+        Aggregation,
+        Query(
+            description="Aggregated rows are complete hours, days or months of the station: "
+            "start and end move to the nearest boundary (see period_start and period_end)"
+        ),
+    ] = Aggregation.NONE,
     data_types: Annotated[
         list[DataType] | None,
         Query(description="Zero to three types. None selected = all"),
@@ -86,12 +96,22 @@ def get_measurements(
             detail=f"The range cannot be longer than {settings.max_range_days} days",
         )
 
+    # With an aggregation, every row must be a complete period of the station.
+    start_at, end_at = align_to_periods(start_at, end_at, aggregation, station.timezone)
+    if end_at <= start_at:
+        raise HTTPException(
+            status_code=422,
+            detail=f"The range is too short for {aggregation.value} aggregation: "
+            f"it must include most of one station {_PERIOD_NAMES[aggregation]}",
+        )
+
+    selected = set(data_types or [])
     query = MeasurementQuery(
         station=station,
         start=start_at,
         end=end_at,
         aggregation=aggregation,
-        data_types=sorted(set(data_types or [])),
+        data_types=[t for t in DataType if t in selected],  # always in the same order
     )
 
     try:
@@ -113,6 +133,8 @@ def get_measurements(
         station=station.display_name,
         aggregation=aggregation,
         timezone=str(MADRID),
+        period_start=start_at.astimezone(MADRID),
+        period_end=end_at.astimezone(MADRID),
         count=len(data),
         data=data,
     )
