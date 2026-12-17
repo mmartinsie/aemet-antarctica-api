@@ -246,8 +246,8 @@ All of the above is covered by tests in `test_timezones.py`, `test_processing.py
 
 ## Source issues and how I handle them
 
-The interviewer warned that the AEMET API has "bugs on purpose". These were seen with real
-calls (16 and 17 December 2026); each one is handled in the code and covered by a test.
+The AEMET API is not a reliable source. These issues were seen with real calls (16 and 17
+December 2026); each one is handled in the code and covered by a test.
 
 | What AEMET does | How it is handled | Tests |
 |---|---|---|
@@ -267,7 +267,7 @@ calls (16 and 17 December 2026); each one is handled in the code and covered by 
 | **Gabriel de Castilla in the austral winter**: 89% of the rows of July 2024 are `"NaN"`; the station is almost off, but the rows exist | Means use valid measurements only; each aggregated row says how many were behind it (`<Type> samples`); periods without any valid value are left out, never invented; the page shows the coverage and flags means based on less than half of the expected measurements | `test_data_type_without_valid_values_is_null_with_zero_samples`, `test_hour_without_data_is_not_invented`, `format.test.ts` |
 | **Station ids and names**: Juan Carlos I = `89064` ("JCI Estacion meteorologica"), Gabriel de Castilla = `89070` ("GdC Estacion meteorologica"); `qdato` is always 0.0 | The API takes readable values (`juan_carlos_i`) and writes the business names the challenge asks for, not AEMET's labels; `qdato` is ignored | `test_station_name_does_not_depend_on_aemet_nombre` |
 
-The source is unreliable on purpose, so the code also guards against problems that were not
+The source is unreliable, so the code also guards against problems that were not
 seen but are cheap to handle: HTTP 429, 5xx and network errors are retried with exponential
 backoff (a 401 is not retried); invalid JSON, an envelope or a data answer with the wrong
 shape, rows that are not JSON objects and unreadable timestamps are dropped or turned into
