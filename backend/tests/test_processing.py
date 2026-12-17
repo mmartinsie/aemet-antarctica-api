@@ -234,8 +234,8 @@ def test_madrid_months_become_the_same_station_months() -> None:
     assert (start, end) == (utc(2024, 1, 1, 3), utc(2024, 4, 1, 3))
 
 
-def test_a_month_is_kept_only_if_most_of_it_is_in_the_range() -> None:
-    # 20 Jan -> 10 Mar: less than half of January and of March is inside.
+def test_a_month_is_kept_only_if_its_middle_is_in_the_range() -> None:
+    # 20 Jan -> 10 Mar: the middles of January and of March are outside.
     start, end = align(madrid(2024, 1, 20), madrid(2024, 3, 10), Aggregation.MONTHLY)
 
     assert (start, end) == (utc(2024, 2, 1, 3), utc(2024, 3, 1, 3))
@@ -248,10 +248,24 @@ def test_hourly_rounds_to_the_nearest_hour_forward_in_the_middle() -> None:
 
 
 def test_too_short_range_becomes_empty() -> None:
-    # Two hours cannot hold most of a station day.
+    # Madrid 10:00-12:00 = 06:00-08:00 at the station: it does not reach noon.
     start, end = align(madrid(2024, 1, 15, 10), madrid(2024, 1, 15, 12), Aggregation.DAILY)
 
     assert start == end
+
+
+def test_a_day_is_kept_only_if_the_range_covers_its_middle() -> None:
+    def at_station(day: int, hour: int) -> datetime:
+        return datetime(2024, 1, day, hour, tzinfo=SOUTH_SHETLANDS_TZ)
+
+    around_noon = align(at_station(15, 10), at_station(15, 13), Aggregation.DAILY)
+    afternoon = align(at_station(15, 14), at_station(15, 23), Aggregation.DAILY)
+    # 22 hours, but 11 in each day: neither noon is inside.
+    over_two_days = align(at_station(15, 13), at_station(16, 11), Aggregation.DAILY)
+
+    assert around_noon == (utc(2024, 1, 15, 3), utc(2024, 1, 16, 3))  # the whole day
+    assert afternoon[0] == afternoon[1]
+    assert over_two_days[0] == over_two_days[1]
 
 
 def test_aligned_range_gives_complete_daily_buckets() -> None:

@@ -105,8 +105,9 @@ def align_to_periods(
 
     With an aggregation, every output row must be a complete period of the station (an
     hour, or a day or month of its local calendar), so that all the means are comparable.
-    Each end moves to the nearest boundary (forward when exactly in the middle): in
-    practice, a period is kept when most of it is inside the requested range.
+    Each end moves to the nearest boundary (forward when exactly in the middle). Put
+    another way, a period is kept when the requested range covers its middle: 3 hours
+    around noon at the station keep that whole day, 9 hours in the afternoon keep none.
 
     Example: 2024-01-15 00:00 -> 2024-01-17 00:00 in Madrid, daily, becomes the station
     days 15 and 16 (00:00 at the station = 04:00 in Madrid in winter).

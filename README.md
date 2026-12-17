@@ -204,8 +204,11 @@ and on some the clock skipped midnight. Today a station day starts at 03:00 UTC,
 - Aggregated rows are always complete periods. Each end of the range moves to the nearest
   hour, day or month boundary of the station (forward when exactly in the middle), and the
   answer says which period was used (`period_start`, `period_end`). For example, Madrid
-  dates 15–16 January become station days 15–16 January (`period_start` 04:00 Madrid). When
-  both ends move to the same boundary, no complete period is left and the answer is `422`.
+  dates 15–16 January become station days 15–16 January (`period_start` 04:00 Madrid). Put
+  another way, a period is kept when the range covers its middle. When both ends move to the
+  same boundary, the range covers no period's middle and the answer is `422`. This matters
+  only for a range inside one period: 3 hours around noon at the station give that whole day,
+  9 hours in the afternoon give `422`. The page always asks for whole days and months.
   Without this, the first and last rows would be means of a few hours, side by side with
   full days.
 
@@ -316,7 +319,7 @@ Docker, where nginx forwards `/api`).
 ## Tests and continuous integration
 
 ```bash
-cd backend && pytest && ruff check . && ruff format --check .    # 115 tests
+cd backend && pytest && ruff check . && ruff format --check .    # 116 tests
 cd frontend && npm test && npm run build                         # 44 tests, type check, build
 ```
 

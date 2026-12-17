@@ -56,12 +56,17 @@ One entry per important decision: context, options, choice and reason.
 - **Options:** keep partial buckets; extend the range outwards; drop partial buckets; move each
   end to the nearest period boundary.
 - **Choice:** move each end to the nearest boundary of the station's hours, days or months
-  (forward when exactly in the middle). The response shows the period used (`period_start`,
-  `period_end`). A range too short to hold most of one period gives 422.
+  (forward when exactly in the middle). Put another way, a period is kept when the range covers
+  its middle; a range that covers no period's middle gives 422. The response shows the period
+  used (`period_start`, `period_end`).
 - **Reason:** every row is a complete period, so all means are comparable, and Madrid dates give
   the station days and months with the same dates. Extending outwards would add a whole month
   ("January" in Madrid time touches 31 December at the station); dropping would return nothing
   for a one-day request.
+- **Known edge:** "keep a period only when more than half of it is in the range" gives the same
+  answer except for a range inside one period: 3 hours around noon at the station give the whole
+  day here, 9 hours in the afternoon give 422. Accepted: one rule for every period, the page
+  always asks for whole days and months, and `period_start`/`period_end` show what was used.
 
 ## Aggregation by mean, gaps not invented
 
