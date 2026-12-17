@@ -66,6 +66,18 @@ def test_daily_aggregation_returns_complete_station_days(client, source) -> None
         "2024-01-15T04:00:00+01:00",
         "2024-01-16T04:00:00+01:00",
     ]
+    # Each mean comes with its count, right after it.
+    assert list(body["data"][0]) == [
+        "Station",
+        "Datetime",
+        "Temperature (ºC)",
+        "Temperature samples",
+        "Pressure (hpa)",
+        "Pressure samples",
+        "Speed (m/s)",
+        "Speed samples",
+    ]
+    assert body["data"][0]["Speed samples"] == 144
     # AEMET is asked for the complete days, not for the Madrid range.
     start, end = source.calls[0]
     assert (start.isoformat(), end.isoformat()) == (
@@ -94,6 +106,7 @@ def test_hourly_aggregation(client: TestClient) -> None:
     body = client.get(URL, params={**BASE, "aggregation": "hourly"}).json()
 
     assert body["count"] == 2
+    assert body["data"][0]["Temperature samples"] == 6
 
 
 @pytest.mark.parametrize(

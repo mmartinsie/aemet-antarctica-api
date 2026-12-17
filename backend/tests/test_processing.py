@@ -140,7 +140,39 @@ def test_hourly_mean() -> None:
     [record] = build(rows, utc(2024, 1, 15), utc(2024, 1, 16), Aggregation.HOURLY)
 
     assert record["Speed (m/s)"] == 2.5
+    assert record["Speed samples"] == 6
     assert record["Datetime"] == "2024-01-15T01:00:00+01:00"
+
+
+def test_samples_count_only_valid_measurements() -> None:
+    # Like Gabriel de Castilla in winter: the rows exist, but most come as "NaN".
+    rows = make_rows(utc(2024, 7, 15), 6, vel="NaN")
+    rows[0]["vel"], rows[3]["vel"] = 4.0, 8.0
+
+    [record] = build(rows, utc(2024, 7, 15), utc(2024, 7, 16), Aggregation.HOURLY)
+
+    assert record["Speed (m/s)"] == 6.0
+    assert record["Speed samples"] == 2
+
+
+def test_each_data_type_has_its_own_count() -> None:
+    rows = make_rows(utc(2024, 1, 15), 6)
+    rows[2]["temp"] = "NaN"
+
+    [record] = build(rows, utc(2024, 1, 15), utc(2024, 1, 16), Aggregation.HOURLY)
+
+    assert record["Temperature samples"] == 5
+    assert record["Speed samples"] == 6
+
+
+def test_data_type_without_valid_values_is_null_with_zero_samples() -> None:
+    rows = make_rows(utc(2024, 1, 15), 6, vel="NaN")
+
+    [record] = build(rows, utc(2024, 1, 15), utc(2024, 1, 16), Aggregation.HOURLY)
+
+    assert record["Speed (m/s)"] is None
+    assert record["Speed samples"] == 0
+    assert record["Temperature samples"] == 6
 
 
 def test_hour_without_data_is_not_invented() -> None:
@@ -232,6 +264,7 @@ def test_aligned_range_gives_complete_daily_buckets() -> None:
         "2024-01-15T04:00:00+01:00",
         "2024-01-16T04:00:00+01:00",
     ]
+    assert [r["Speed samples"] for r in records] == [144, 144]  # complete days
 
 
 def test_old_station_dst_day_without_midnight() -> None:
@@ -245,6 +278,7 @@ def test_old_station_dst_day_without_midnight() -> None:
 
     assert (start, end) == (utc(2014, 9, 7, 4), utc(2014, 9, 8, 3))
     assert len(records) == 1
+    assert records[0]["Speed samples"] == 23 * 6  # the whole 23-hour day
 
 
 # --- Daylight saving time in the output (requirement 9) ------------------------------

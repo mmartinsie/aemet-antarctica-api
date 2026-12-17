@@ -71,6 +71,19 @@ One entry per important decision: context, options, choice and reason.
 - **Reason:** the mean is what a business user expects for temperature, pressure and wind speed;
   an empty bucket is a gap, not a value.
 
+## Number of measurements behind each mean
+
+- **Context:** a daily mean can come from 144 measurements or from 3: Gabriel de Castilla sends
+  89% of its winter rows as `"NaN"`. A mean alone hides that. The challenge does not ask for it.
+- **Options:** nothing; one count per row; one count per data type; a coverage percentage.
+- **Choice:** in aggregated rows, one count per selected data type, right after its value
+  (`Temperature samples`, `Pressure samples`, `Speed samples`): the valid 10-minute measurements
+  behind that mean.
+- **Reason:** the data types can have different gaps (in 1990 data, speed has more `"NaN"` than
+  temperature), so one number per row would be wrong for some of them. pandas gives the counts
+  with the same grouping as the means (`count()` next to `mean()`). Periods are complete, so the
+  front-end can turn a count into a percentage (6 per hour, 144 per day).
+
 ## Output in Madrid time, always with the offset
 
 - **Context:** the output must be in Europe/Madrid, and the behaviour on DST changes confirmed.

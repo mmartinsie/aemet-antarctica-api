@@ -70,7 +70,8 @@ def get_measurements(
         Aggregation,
         Query(
             description="Aggregated rows are complete hours, days or months of the station: "
-            "start and end move to the nearest boundary (see period_start and period_end)"
+            "start and end move to the nearest boundary (see period_start and period_end). "
+            "They also carry '<Type> samples': the valid measurements behind each mean"
         ),
     ] = Aggregation.NONE,
     data_types: Annotated[

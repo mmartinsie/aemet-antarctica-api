@@ -48,6 +48,13 @@ OUTPUT_FIELDS: dict[DataType, str] = {
     DataType.PRESSURE: "Pressure (hpa)",
     DataType.SPEED: "Speed (m/s)",
 }
+# Aggregated rows only: how many valid 10-minute measurements are behind each mean.
+SAMPLE_FIELDS: dict[DataType, str] = {
+    DataType.TEMPERATURE: "Temperature samples",
+    DataType.PRESSURE: "Pressure samples",
+    DataType.SPEED: "Speed samples",
+}
+_SAMPLES_SUFFIX = "_samples"  # internal column with the count, e.g. "temp_samples"
 
 # pandas resample rules for the station's calendar. "MS" = month start, so each bucket is
 # labelled by its first day.
@@ -169,6 +176,9 @@ def build_dataset(
     * Hourly buckets are the same in any zone with whole-hour offsets. Daily and
       monthly buckets follow the station's local calendar (requirement 5e). For
       complete buckets, pass a range aligned with `align_to_periods`.
+    * Aggregated rows also say how many valid measurements are behind each mean
+      ("Temperature samples", ...): 144 in a full day, far fewer at Gabriel de Castilla
+      in winter, where most rows come as "NaN".
     * Every "Datetime" is shown in Europe/Madrid with its offset (requirement 8).
     """
     selected = data_types or list(DataType)
@@ -181,35 +191,50 @@ def build_dataset(
 
     values = df[source_cols]
 
-    if aggregation is not Aggregation.NONE:
+    with_samples = aggregation is not Aggregation.NONE
+    if with_samples:
         values = _aggregate(values, aggregation, station_tz)
 
     values = values.tz_convert(output_tz)
-    return [_to_record(ts, row, station_name, selected) for ts, row in values.iterrows()]
+    return [
+        _to_record(ts, row, station_name, selected, with_samples) for ts, row in values.iterrows()
+    ]
 
 
 def _aggregate(values: pd.DataFrame, aggregation: Aggregation, tz: tzinfo) -> pd.DataFrame:
-    """Mean of the valid measurements per period. `values` is indexed by UTC time."""
+    """Per period and column: the mean of the valid measurements and how many there are.
+
+    `values` is indexed by UTC time. The result has the same columns ("temp", ...) with
+    the means, plus one count column for each ("temp_samples", ...).
+    """
     if aggregation is Aggregation.HOURLY:
         # The station's offset is a whole number of hours, so its hours are UTC hours.
-        means = values.resample("1h").mean()
+        groups = values.resample("1h")
     else:
         # Group on the station's wall clock: a day is its calendar day, even when a DST
         # change makes it 23 or 25 hours long (Palmer, before 2016). Grouping on the
         # zone-aware index fails when a day starts at a midnight that DST skipped.
         wall_clock = values.tz_convert(tz).tz_localize(None)
-        means = wall_clock.resample(_RESAMPLE_RULES[aggregation]).mean()
-        means.index = means.index.tz_localize(tz, ambiguous=True, nonexistent="shift_forward")
+        groups = wall_clock.resample(_RESAMPLE_RULES[aggregation])
+
+    # count() is the number of non-NaN values: the measurements behind each mean.
+    result = groups.mean().join(groups.count().add_suffix(_SAMPLES_SUFFIX))
+    if aggregation is not Aggregation.HOURLY:
+        result.index = result.index.tz_localize(tz, ambiguous=True, nonexistent="shift_forward")
+
     # A bucket with no valid measurement at all is a gap, not a value: drop it.
-    return means.dropna(how="all")
+    return result.dropna(how="all", subset=list(values.columns))
 
 
 def _to_record(
-    ts: pd.Timestamp, row: pd.Series, station: str, selected: list[DataType]
+    ts: pd.Timestamp, row: pd.Series, station: str, selected: list[DataType], with_samples: bool
 ) -> dict[str, Any]:
     record: dict[str, Any] = {"Station": station, "Datetime": ts.isoformat()}
     for data_type in selected:
-        value = row[SOURCE_FIELDS[data_type]]
+        source = SOURCE_FIELDS[data_type]
+        value = row[source]
         # NaN is not valid JSON: send null. Round means to the source precision (+1).
         record[OUTPUT_FIELDS[data_type]] = None if pd.isna(value) else round(float(value), 2)
+        if with_samples:
+            record[SAMPLE_FIELDS[data_type]] = int(row[source + _SAMPLES_SUFFIX])
     return record
