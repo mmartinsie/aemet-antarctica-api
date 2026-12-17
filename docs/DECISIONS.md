@@ -348,3 +348,16 @@ One entry per important decision: context, options, choice and reason.
 - **Reason:** Docker manages the volume (no host folder permissions; SQLite's WAL needs a local
   disk, not a network share). Several processes would still give correct data (upserts) but could
   download the same days twice. Scaling out needs a shared database (see the concurrency entry).
+
+## Step-by-step code review stopped from step 7
+
+- **Context:** my brief for Claude Code ([`CLAUDE.md`](../CLAUDE.md)) asks it to stop at the end
+  of each step until I review it. I did that up to step 6 (Part 1 and the SQLite cache). The
+  deadline was about one week.
+- **Options:** keep reviewing the code of every step before the next one; stop that review to
+  finish in time.
+- **Choice:** from step 7 on (the front-end, commit `bab9dc3`, and every commit after it), I
+  stopped reviewing the code step by step, to finish quickly.
+- **Reason:** lack of time. That code was still checked by the tests, ruff, the type check, the
+  CI on every push, manual checks against the real AEMET API and a code review by Claude Code at
+  the end (its fixes are the last two `fix:` commits).

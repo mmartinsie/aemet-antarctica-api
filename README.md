@@ -472,6 +472,10 @@ under the rules in [`CLAUDE.md`](CLAUDE.md), the brief it read in every session:
 The published `CLAUDE.md` is lightly edited: I removed the company's name, what the interviewer
 told me by email and the day-to-day status notes.
 
+Up to step 6 (Part 1 and the cache) I reviewed the code of every step before the next one. From
+step 7 on (the front-end and everything after it) I stopped doing so to finish in time: see
+["Step-by-step code review stopped from step 7"](docs/DECISIONS.md#step-by-step-code-review-stopped-from-step-7).
+
 ## Project structure
 
 ```
