@@ -22,6 +22,14 @@ class Settings(BaseSettings):
     # means 12 calls: a limit protects AEMET (and us) from very large requests.
     max_range_days: int = 366
 
+    # SQLite cache (Part 2). AEMET updates its data a few times per day.
+    database_path: str = "aemet_cache.sqlite3"
+    # Recent days (AEMET may still add or correct rows) are downloaded again after this.
+    cache_ttl_minutes: int = 180
+    # A day downloaded when it was already this old is final: never downloaded again.
+    # Assumption to check with real data: how late does AEMET complete a day?
+    cache_settle_days: int = 3
+
     log_level: str = "INFO"
 
 

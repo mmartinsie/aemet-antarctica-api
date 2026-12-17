@@ -20,7 +20,7 @@ STATION_NAME = "Meteo Station Juan Carlos I"
 
 def build(rows, start, end, aggregation=Aggregation.NONE, data_types=None):
     return build_dataset(
-        rows,
+        clean_rows(rows),
         start=start,
         end=end,
         data_types=data_types or [],

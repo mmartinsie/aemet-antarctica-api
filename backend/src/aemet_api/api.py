@@ -12,7 +12,7 @@ from aemet_api.aemet.client import AemetClient
 from aemet_api.aemet.errors import AemetAuthError, AemetResponseError, AemetUnavailableError
 from aemet_api.config import Settings, get_settings
 from aemet_api.processing import Aggregation, DataType, align_to_periods
-from aemet_api.service import MeasurementQuery, MeasurementService
+from aemet_api.service import CachePolicy, MeasurementQuery, MeasurementService
 from aemet_api.stations import Station
 from aemet_api.timezones import MADRID, InvalidTimeError, localize, parse_timezone
 
@@ -34,7 +34,7 @@ class MeasurementsResponse(BaseModel):
 
 
 def get_service(request: Request) -> MeasurementService:
-    """Dependency: one AEMET client per request, over the app's shared HTTP connection pool."""
+    """Dependency: one service per request, over the app's shared HTTP pool and cache."""
     settings: Settings = get_settings()
     http: httpx.Client = request.app.state.http
     client = AemetClient(
@@ -43,7 +43,11 @@ def get_service(request: Request) -> MeasurementService:
         max_retries=settings.aemet_max_retries,
         backoff_seconds=settings.aemet_backoff_seconds,
     )
-    return MeasurementService(client)
+    policy = CachePolicy(
+        ttl=timedelta(minutes=settings.cache_ttl_minutes),
+        settle=timedelta(days=settings.cache_settle_days),
+    )
+    return MeasurementService(client, request.app.state.store, policy)
 
 
 @router.get(

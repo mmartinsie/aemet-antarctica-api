@@ -1,7 +1,8 @@
 """End-to-end tests of the HTTP API, with a fake AEMET behind the service."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 
+import httpx
 import pytest
 from factories import rows_between
 from fastapi.testclient import TestClient
@@ -13,6 +14,10 @@ from aemet_api.service import MeasurementService
 
 URL = "/api/v1/measurements"
 BASE = {"station": "juan_carlos_i", "start": "2024-01-15T00:00:00", "end": "2024-01-15T02:00:00"}
+
+
+def utc(*args: int) -> datetime:
+    return datetime(*args, tzinfo=UTC)
 
 
 class FakeSource:
@@ -33,9 +38,9 @@ def source() -> FakeSource:
 
 
 @pytest.fixture
-def client(source: FakeSource) -> TestClient:
+def client(source: FakeSource, store) -> TestClient:
     app = create_app()
-    app.dependency_overrides[get_service] = lambda: MeasurementService(source)
+    app.dependency_overrides[get_service] = lambda: MeasurementService(source, store)
     return TestClient(app)
 
 
@@ -78,19 +83,13 @@ def test_daily_aggregation_returns_complete_station_days(client, source) -> None
         "Speed samples",
     ]
     assert body["data"][0]["Speed samples"] == 144
-    # AEMET is asked for the complete days, not for the Madrid range.
-    start, end = source.calls[0]
-    assert (start.isoformat(), end.isoformat()) == (
-        "2024-01-15T03:00:00+00:00",
-        "2024-01-17T03:00:00+00:00",
-    )
 
 
-def test_location_changes_how_start_and_end_are_read(client, source) -> None:
-    client.get(URL, params={**BASE, "location": "-03:00"})
+def test_location_changes_how_start_and_end_are_read(client) -> None:
+    body = client.get(URL, params={**BASE, "location": "-03:00"}).json()
 
-    start, _ = source.calls[0]
-    assert start.isoformat() == "2024-01-15T03:00:00+00:00"  # 00:00 at -03:00, sent in UTC
+    # 00:00 at -03:00 = 03:00 UTC = 04:00 in Madrid.
+    assert body["period_start"] == "2024-01-15T04:00:00+01:00"
 
 
 def test_several_data_types(client: TestClient) -> None:
@@ -135,6 +134,31 @@ def test_values_outside_the_allowed_lists_give_422(client, params) -> None:
     assert client.get(URL, params={**BASE, **params}).status_code == 422
 
 
+def test_full_stack_with_a_fake_aemet_server() -> None:
+    """The real wiring (settings, AEMET client, cache) with a fake AEMET behind HTTP."""
+    requests: list[str] = []
+
+    def fake_aemet(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        if request.url.path.startswith("/sh/"):  # second step: the data
+            return httpx.Response(200, json=rows_between(utc(2024, 1, 14), utc(2024, 1, 16)))
+        return httpx.Response(200, json={"estado": 200, "datos": "https://aemet.test/sh/x"})
+
+    with (
+        TestClient(create_app()) as client,  # "with" runs the start-up: creates the cache
+        httpx.Client(
+            base_url="https://aemet.test", transport=httpx.MockTransport(fake_aemet)
+        ) as http,
+    ):
+        client.app.state.http = http
+        first = client.get(URL, params=BASE)
+        second = client.get(URL, params=BASE)
+
+    assert first.status_code == second.status_code == 200
+    assert first.json()["count"] == second.json()["count"] == 12
+    assert len(requests) == 2  # envelope + data for the first request; the second hit the cache
+
+
 @pytest.mark.parametrize(
     ("error", "status"),
     [
@@ -143,9 +167,10 @@ def test_values_outside_the_allowed_lists_give_422(client, params) -> None:
         (AemetResponseError("garbage"), 502),
     ],
 )
-def test_aemet_errors_are_translated(error, status) -> None:
+def test_aemet_errors_are_translated(error, status, store) -> None:
+    # The cache is empty, so there is nothing to serve instead.
     app = create_app()
-    app.dependency_overrides[get_service] = lambda: MeasurementService(FakeSource(error))
+    app.dependency_overrides[get_service] = lambda: MeasurementService(FakeSource(error), store)
 
     response = TestClient(app).get(URL, params=BASE)
 

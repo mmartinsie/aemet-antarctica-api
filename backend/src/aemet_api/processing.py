@@ -155,7 +155,7 @@ def _at_station(wall_clock: pd.Timestamp, tz: tzinfo) -> pd.Timestamp:
 
 
 def build_dataset(
-    rows: Iterable[dict[str, Any]],
+    measurements: pd.DataFrame,
     *,
     start: datetime,
     end: datetime,
@@ -167,6 +167,7 @@ def build_dataset(
 ) -> list[dict[str, Any]]:
     """Build the output records for the API.
 
+    * `measurements` are clean: the shape returned by `clean_rows` (and by the cache).
     * "Station" is our business name for the station (`station_name`), not AEMET's
       "nombre": that is an internal label in free text ("JCI Estacion meteorologica")
       that could come as "NaN", empty or missing, like the measurements.
@@ -184,8 +185,7 @@ def build_dataset(
     selected = data_types or list(DataType)
     source_cols = [SOURCE_FIELDS[t] for t in selected]
 
-    df = clean_rows(rows)
-    df = df[(df.index >= start) & (df.index < end)]
+    df = measurements[(measurements.index >= start) & (measurements.index < end)]
     if df.empty:
         return []
 

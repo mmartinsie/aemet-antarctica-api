@@ -131,3 +131,64 @@ One entry per important decision: context, options, choice and reason.
 - **Choice:** our name (`Station.display_name`) in every record; `nombre` is not read.
 - **Reason:** business users see the same name they selected, and we do not depend on free text
   from an unreliable source (it could come as "NaN", empty or missing, like the measurements).
+
+## Cache: what is stored and how we know what we have
+
+- **Context:** Part 2. Thousands of requests must not reach AEMET, which updates its data only a
+  few times per day and allows one month per call.
+- **Options:** cache whole responses (key = request); cache measurements plus a record of what was
+  downloaded, by arbitrary intervals, by month or by day.
+- **Choice:** clean measurements in `measurements` (key: AEMET station id + UTC instant) and one
+  row per downloaded UTC day in `downloaded_days`. A request downloads only its missing or expired
+  days, consecutive days together, at most one month per call. Data is cleaned once, before saving.
+- **Reason:** requests overlap (other start, other aggregation), so caching responses would
+  download the same data again and again. Days give precise freshness without interval
+  arithmetic. A downloaded day without rows is a real gap at AEMET, so it is not asked again.
+
+## Cache freshness
+
+- **Context:** AEMET adds or corrects recent data a few times per day; old data does not change.
+- **Options:** one expiry time for everything; never expire; treat final and recent days apart.
+- **Choice:** a day downloaded when it was already 3 days old is final: never downloaded again.
+  Any other day expires after 3 hours. Both are settings (`CACHE_SETTLE_DAYS`,
+  `CACHE_TTL_MINUTES`). Days that have not started yet are never requested.
+- **Reason:** old data is most of what users ask for, and after one download it costs AEMET
+  nothing. Recent data is at most 3 hours behind AEMET. A day becomes final only through a
+  download made after it settled, so data downloaded while incomplete does not stay incomplete.
+  The 3 days are an assumption to check against how late AEMET really completes a day.
+
+## High availability when AEMET fails
+
+- **Context:** high availability during business hours; AEMET can be down or out of quota.
+- **Options:** fail (503) whenever a refresh fails; serve what the cache has.
+- **Choice:** if every day of a failed call is in the cache, even expired, we serve it and log a
+  warning. Only data never downloaded gives 503 or 502. `/health/ready` checks the database and
+  not AEMET.
+- **Reason:** data a few hours old is much better than an error for a trader. Readiness tells
+  whether we can answer, and we can while the cache works, even with AEMET down.
+
+## Concurrent requests for the same data
+
+- **Context:** FastAPI runs `def` endpoints in a thread pool; many users may ask for the same new
+  data at the same moment.
+- **Options:** no coordination (every request calls AEMET); one lock per station; one per day.
+- **Choice:** one lock per station in the process. A request checks the cache without the lock;
+  only if it must download does it take the lock and check again, because another request may
+  have downloaded the days while it waited.
+- **Reason:** simple and enough for one process: cached reads never wait, and missing data is
+  downloaded once. Limitation: with several processes or servers the lock is not shared; that
+  needs a shared database (for example PostgreSQL with advisory locks) or one background downloader.
+
+## SQLite practices
+
+- **Context:** the challenge asks for SQLite with good database practices.
+- **Options:** an ORM (SQLAlchemy); the standard `sqlite3` module.
+- **Choice:** `sqlite3`, with: WAL mode; a 5-second busy timeout; `synchronous=NORMAL`; one short
+  connection per operation plus one idle connection kept open; parameterised queries; upserts; one
+  transaction per download; schema created at start-up; no extra index; UTC times as fixed text.
+- **Reason:** no dependency for a handful of simple queries. WAL lets readers and the writer work
+  at the same time. Per-operation connections are safe with FastAPI's thread pool. The idle
+  connection stops SQLite from rewriting and deleting the WAL after every operation (measured:
+  ~180 ms down to ~30 ms per operation on a slow disk). Upserts make a second download safe; one
+  transaction keeps measurements and downloaded days consistent. The primary keys
+  (station + time, station + day) are exactly what every query filters on, so no other index helps.

@@ -19,8 +19,12 @@ cp ../.env.example .env            # then write your AEMET key in .env
 uvicorn aemet_api.main:create_app --factory --reload
 ```
 
-- Health check: http://localhost:8000/health
+- Health check: http://localhost:8000/health (process up) and
+  http://localhost:8000/health/ready (cache database answering)
 - Interactive API docs (Swagger): http://localhost:8000/docs
+
+The SQLite cache file (`aemet_cache.sqlite3` by default, `DATABASE_PATH` to change it) is
+created at start-up.
 
 ## Example requests
 
@@ -40,16 +44,19 @@ pytest
 ruff check . && ruff format --check .
 ```
 
-Tests never call the real AEMET API: they use a fake HTTP transport.
+Tests never call the real AEMET API: they use a fake HTTP transport and a temporary
+SQLite file. On disks where `fsync` is slow (some WSL setups), keep the temporary files
+in memory: `pytest --basetemp=/dev/shm/aemet-tests`.
 
 ## Project structure
 
 ```
 backend/
   src/aemet_api/
-    main.py            FastAPI app factory, HTTP connection pool, /health
+    main.py            FastAPI app factory, HTTP pool, cache start-up, /health, /health/ready
     api.py             HTTP layer: parameters, validation, error codes
-    service.py         Use case: split long ranges, fetch, build the dataset
+    service.py         Use case: download only what the cache lacks, build the dataset
+    store.py           SQLite cache: measurements and downloaded days
     processing.py      Clean, filter, aggregate and format (pure functions)
     timezones.py       User time zones and DST gaps/overlaps
     config.py          Settings from environment variables

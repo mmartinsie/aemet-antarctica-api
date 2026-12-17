@@ -1,21 +1,33 @@
-"""Use case: get the measurements a user asked for.
+"""Use case: get the measurements a user asked for, through the SQLite cache.
 
-This layer sits between the HTTP API and the AEMET client:
-  API (validation, HTTP codes) -> service (orchestration) -> client (AEMET) + processing
+    API (validation, HTTP codes) -> service (orchestration) -> client (AEMET), store (SQLite)
+                                                             -> processing (pure functions)
 
-Today it splits long ranges and calls AEMET. In Part 2 the SQLite cache plugs in here,
-without touching the API or the client.
+AEMET updates its data only a few times per day, so we never ask it for data we already
+have. For each request the service:
+  1. Lists the UTC days the request touches (days that have not started yet are skipped).
+  2. Finds the days never downloaded or no longer fresh (see CachePolicy).
+  3. Downloads only those, consecutive days together, at most one month per call.
+  4. Reads the measurements from the store and builds the dataset.
+
+High availability: if AEMET fails but the store has the days (even expired), we serve
+them and log a warning. Only data we never had produces an error.
 """
 
 import logging
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
 
 import pandas as pd
 
-from aemet_api.processing import Aggregation, DataType, build_dataset
+from aemet_api.aemet.errors import AemetError
+from aemet_api.processing import Aggregation, DataType, build_dataset, clean_rows
 from aemet_api.stations import Station
+from aemet_api.store import MeasurementStore
 
 logger = logging.getLogger(__name__)
 
@@ -23,9 +35,19 @@ logger = logging.getLogger(__name__)
 # estado=400 "El rango de fechas no puede ser superior a 1 mes" (checked with real calls).
 MAX_CHUNK = pd.DateOffset(months=1)
 
+ONE_DAY = timedelta(days=1)
+
+# One lock per station, shared by every request of this process (FastAPI serves `def`
+# endpoints from a thread pool). Only one request at a time downloads a station's data;
+# the others wait and then find it in the cache, instead of calling AEMET again.
+_DOWNLOAD_LOCKS = {station: threading.Lock() for station in Station}
+
 
 class MeasurementSource(Protocol):
-    """Anything that can return raw AEMET rows: the real client or a fake in tests."""
+    """Anything that returns raw AEMET rows: the real client or a fake in tests.
+
+    It raises an AemetError when AEMET fails.
+    """
 
     def fetch_antarctica(
         self, station: Station, start: datetime, end: datetime
@@ -39,6 +61,39 @@ class MeasurementQuery:
     end: datetime  # timezone-aware, exclusive
     aggregation: Aggregation = Aggregation.NONE
     data_types: list[DataType] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class CachePolicy:
+    """When a downloaded day is still good.
+
+    * A day downloaded when it was already `settle` old is final: AEMET no longer changes
+      it, so we never download it again.
+    * Any other day (recent, or downloaded while it was recent) is downloaded again after
+      `ttl`, because AEMET may still add or correct its rows.
+    """
+
+    ttl: timedelta = timedelta(hours=3)
+    settle: timedelta = timedelta(days=3)
+
+    def is_fresh(self, day: date, downloaded_at: datetime, now: datetime) -> bool:
+        if downloaded_at >= day_start(day) + ONE_DAY + self.settle:
+            return True
+        return now - downloaded_at < self.ttl
+
+
+DEFAULT_POLICY = CachePolicy()
+
+
+def day_start(day: date) -> datetime:
+    return datetime(day.year, day.month, day.day, tzinfo=UTC)
+
+
+def utc_days(start: datetime, end: datetime) -> list[date]:
+    """The UTC days that the interval [start, end) touches."""
+    first = start.astimezone(UTC).date()
+    last = (end.astimezone(UTC) - timedelta(microseconds=1)).date()
+    return [first + timedelta(days=i) for i in range((last - first).days + 1)]
 
 
 def split_range(start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
@@ -57,29 +112,48 @@ def split_range(start: datetime, end: datetime) -> list[tuple[datetime, datetime
     return chunks
 
 
+def download_ranges(days: list[date]) -> list[tuple[datetime, datetime]]:
+    """Group days into AEMET calls: consecutive days together, at most one month each."""
+    runs: list[list[date]] = []
+    for day in sorted(days):
+        if runs and day == runs[-1][-1] + ONE_DAY:
+            runs[-1].append(day)
+        else:
+            runs.append([day])
+    return [
+        chunk
+        for run in runs
+        for chunk in split_range(day_start(run[0]), day_start(run[-1] + ONE_DAY))
+    ]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
 class MeasurementService:
-    def __init__(self, source: MeasurementSource) -> None:
+    def __init__(
+        self,
+        source: MeasurementSource,
+        store: MeasurementStore,
+        policy: CachePolicy = DEFAULT_POLICY,
+        clock: Callable[[], datetime] = _utc_now,
+    ) -> None:
+        # The clock is injected so that tests can move time forward.
         self._source = source
+        self._store = store
+        self._policy = policy
+        self._clock = clock
 
     def get_measurements(self, query: MeasurementQuery) -> list[dict[str, Any]]:
-        chunks = split_range(query.start, query.end)
-        logger.info(
-            "Query station=%s %s -> %s aggregation=%s in %d chunk(s)",
-            query.station.name,
-            query.start.isoformat(),
-            query.end.isoformat(),
-            query.aggregation.value,
-            len(chunks),
-        )
+        now = self._clock()
+        # A day that has not started yet cannot have data: do not ask AEMET for it.
+        days = [day for day in utc_days(query.start, query.end) if day_start(day) <= now]
+        self._update_cache(query.station, days, now)
 
-        rows: list[dict[str, Any]] = []
-        for chunk_start, chunk_end in chunks:
-            rows.extend(self._source.fetch_antarctica(query.station, chunk_start, chunk_end))
-
-        # AEMET includes both ends of each range, so chunk borders come twice:
-        # build_dataset removes duplicated timestamps.
+        measurements = self._store.read(query.station.aemet_id, query.start, query.end)
         return build_dataset(
-            rows,
+            measurements,
             start=query.start,
             end=query.end,
             data_types=query.data_types,
@@ -87,3 +161,57 @@ class MeasurementService:
             station_name=query.station.display_name,
             station_tz=query.station.timezone,
         )
+
+    def _update_cache(self, station: Station, days: list[date], now: datetime) -> None:
+        """Download the days that are missing from the cache or no longer fresh."""
+        if not self._days_to_download(station, days, now):
+            logger.info("Cache hit station=%s days=%d", station.name, len(days))
+            return
+
+        with _DOWNLOAD_LOCKS[station]:
+            # Check again: another request may have downloaded them while we waited.
+            missing = self._days_to_download(station, days, now)
+            logger.info(
+                "Cache miss station=%s days=%d to_download=%d",
+                station.name,
+                len(days),
+                len(missing),
+            )
+            for start, end in download_ranges(missing):
+                self._download(station, start, end, now)
+
+    def _days_to_download(self, station: Station, days: list[date], now: datetime) -> list[date]:
+        downloaded = self._store.download_times(station.aemet_id, days)
+        return [
+            day
+            for day in days
+            if day not in downloaded or not self._policy.is_fresh(day, downloaded[day], now)
+        ]
+
+    def _download(self, station: Station, start: datetime, end: datetime, now: datetime) -> None:
+        days = utc_days(start, end)
+        began = time.perf_counter()
+        try:
+            rows = self._source.fetch_antarctica(station, start, end)
+        except AemetError as exc:
+            if len(self._store.download_times(station.aemet_id, days)) == len(days):
+                # We have every day of this call, only expired: better old data than none.
+                logger.warning(
+                    "AEMET failed (%s): serving cached data for station=%s %s -> %s",
+                    exc,
+                    station.name,
+                    start.date(),
+                    end.date(),
+                )
+                return
+            raise
+
+        logger.info(
+            "AEMET call station=%s %s -> %s: %d rows in %.2f s",
+            station.name,
+            start.date(),
+            end.date(),
+            len(rows),
+            time.perf_counter() - began,
+        )
+        self._store.save(station.aemet_id, clean_rows(rows), days, downloaded_at=now)
