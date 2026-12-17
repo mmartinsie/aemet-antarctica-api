@@ -14,6 +14,11 @@ possible wind energy project.
 
 Everything starts with one command (Docker Compose), and GitHub Actions checks every change.
 
+![The page with real AEMET data: daily means at Juan Carlos I, 12 February to 13 March 2026](docs/screenshot.png)
+
+*The page as it opens, with real AEMET data (17 December 2026): the 30 days up to the newest
+data AEMET had published.*
+
 ## Contents
 
 1. [Quick start](#quick-start)
