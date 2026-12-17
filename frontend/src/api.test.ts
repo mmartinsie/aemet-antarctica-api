@@ -88,6 +88,17 @@ describe("fetchLatest", () => {
     ]);
   });
 
+  it("gives up after its time limit", async () => {
+    // A server that never answers; like the real fetch, it stops when the signal aborts.
+    vi.stubGlobal(
+      "fetch",
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason))),
+    );
+
+    await expect(fetchLatest("juan_carlos_i", 20)).rejects.toThrow(/taking too long/);
+  });
+
   it("explains errors like the other calls", async () => {
     vi.stubGlobal("fetch", () =>
       Promise.resolve(new Response(JSON.stringify({ detail: "AEMET is down" }), { status: 503 })),

@@ -259,6 +259,26 @@ def test_latest_measurement_looks_back_one_month_at_a_time(service, source) -> N
     assert len(source.calls) == 10
 
 
+def test_latest_measurement_uses_the_cache_when_aemet_is_down(service, source, clock) -> None:
+    source.last_published = utc(2026, 3, 13, 19, 50)
+    service.latest_measurement(Station.JUAN_CARLOS_I)  # the cache learns where the data ends
+    calls_before = len(source.calls)
+
+    clock.now += timedelta(days=1)  # a new day, not cached yet...
+    source.error = AemetUnavailableError("down")  # ...and AEMET is down
+
+    assert service.latest_measurement(Station.JUAN_CARLOS_I) == utc(2026, 3, 13, 19, 50)
+    assert len(source.calls) == calls_before + 1  # it tried once, then only read the cache
+
+
+def test_latest_measurement_without_cache_raises_when_aemet_is_down(service, source) -> None:
+    source.error = AemetUnavailableError("down")
+
+    with pytest.raises(AemetUnavailableError):
+        service.latest_measurement(Station.JUAN_CARLOS_I)
+    assert len(source.calls) == 1  # not one failing call per month
+
+
 def test_latest_measurement_gives_up_after_24_months(service, source) -> None:
     source.last_published = utc(2020, 1, 1)
 

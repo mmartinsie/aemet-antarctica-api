@@ -74,17 +74,25 @@ interface LatestResponse {
   latest: string | null;
 }
 
-/** Where the station's published data ends: AEMET can be months late. */
-export async function fetchLatest(station: StationId): Promise<string | null> {
-  return (await getJson<LatestResponse>(`/api/v1/stations/${station}/latest`)).latest;
+/**
+ * Where the station's published data ends: AEMET can be months late.
+ * The page waits for this before it opens, so the wait has a limit (the server keeps looking
+ * and fills its cache, so the next time is fast).
+ */
+export async function fetchLatest(station: StationId, timeoutMs = 15_000): Promise<string | null> {
+  const path = `/api/v1/stations/${station}/latest`;
+  return (await getJson<LatestResponse>(path, AbortSignal.timeout(timeoutMs))).latest;
 }
 
 /** GET one of our endpoints. Any failure becomes an ApiError with a message for the user. */
-async function getJson<T>(path: string): Promise<T> {
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`${API_URL}${path}`);
-  } catch {
+    response = await fetch(`${API_URL}${path}`, { signal });
+  } catch (caught) {
+    if (caught instanceof DOMException && caught.name === "TimeoutError") {
+      throw new ApiError("The data service is taking too long. Please try again later.");
+    }
     // fetch only fails like this when there is no answer at all (network, server down, CORS).
     throw new ApiError("The data service cannot be reached. Check your connection and try again.");
   }

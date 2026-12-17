@@ -273,6 +273,11 @@ One entry per important decision: context, options, choice and reason.
   shows an empty page. Going through the cache makes the search cheap after the first time
   (1.2 s with real AEMET, then 0.01 s), keeps the downloaded months for the queries that
   follow, and asks again for empty months only when they expire (3 hours).
+- **Availability (found in a review):** if AEMET fails during the search, it stops calling
+  AEMET and returns the newest data already cached (503 only when there is none), so the page
+  does not open on an empty range just because AEMET is down. The page waits for the answer
+  15 seconds at most (a slow AEMET could otherwise hide the form for up to nginx's 120 s); the
+  server finishes the search anyway, so the cache is ready for the next visit.
 
 ## CORS
 

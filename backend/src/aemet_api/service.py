@@ -176,17 +176,33 @@ class MeasurementService:
         UTC calendar month at a time (one AEMET call each), newest first, through the
         cache: the first time it costs one call per month without data; after that the
         cached days answer, and the empty ones are asked again only once they expire.
+
+        If AEMET fails, we stop calling it and keep looking in the cache only: the newest
+        data we already know is better than an error (it raises only if the cache has none).
         """
         now = self._clock()
+        failure: AemetError | None = None
         month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
         for _ in range(LATEST_LOOKBACK_MONTHS):
             month_end = (pd.Timestamp(month_start) + MAX_CHUNK).to_pydatetime()
             days = [day for day in utc_days(month_start, month_end) if day_start(day) <= now]
-            self._update_cache(station, days, now)
+            if failure is None:
+                try:
+                    self._update_cache(station, days, now)
+                except AemetError as exc:
+                    failure = exc
             latest = self._store.latest(station.aemet_id, month_start, month_end)
             if latest is not None:
+                if failure is not None:
+                    logger.warning(
+                        "AEMET failed (%s): newest data of station=%s taken from the cache",
+                        failure,
+                        station.name,
+                    )
                 return latest
             month_start = (pd.Timestamp(month_start) - MAX_CHUNK).to_pydatetime()
+        if failure is not None:
+            raise failure
         return None
 
     def _update_cache(self, station: Station, days: list[date], now: datetime) -> None:

@@ -159,7 +159,9 @@ curl "http://localhost:8000/api/v1/stations/juan_carlos_i/latest"
 `latest` is the newest measurement with a valid value, in Madrid time, or `null` if there is
 none in the last 24 months. AEMET has no call for this, so the API looks back one UTC month
 at a time through the cache: the first answer took 1.2 s with real AEMET (ten months without
-data), the next ones 0.01 s. Same `502`/`503` errors as above.
+data), the next ones 0.01 s. If AEMET fails, it stops calling it and answers with the newest
+data already in the cache; only when the cache has none does it give the `502`/`503` errors
+above.
 
 Other endpoints: `/health` (the process answers), `/health/ready` (the cache database
 answers), `/docs` (Swagger).
@@ -283,8 +285,9 @@ and the app must keep working during business hours.
   recent days, and old days that are empty or incomplete, because AEMET can publish months
   late (both times are settings). Days that have not started are never requested.
 - **AEMET down:** if the cache has the days, even expired, they are served and a warning is
-  logged. Only data never downloaded gives `503`. `/health/ready` checks the database, not
-  AEMET, on purpose: the app can still answer.
+  logged. Only data never downloaded gives `503`. The search for the newest data also falls
+  back to the cache. `/health/ready` checks the database, not AEMET, on purpose: the app can
+  still answer.
 - **Many requests at once:** one lock per station. A request reads the cache without waiting;
   only a request that must download takes the lock, and it checks the cache again, because
   another request may have just downloaded the same days.
@@ -302,7 +305,8 @@ and the app must keep working during business hours.
 For users who are not technical, the page:
 
 - opens on the 30 days up to the newest data AEMET has published for the station and shows
-  them at once, and says under the form when that newest data is (for the selected station);
+  them at once, and says under the form when that newest data is (for the selected station).
+  It waits 15 seconds at most for that date; after that it opens on the last 30 days;
 - changes its date inputs with the aggregation: date-times (end not included) for raw and
   hourly values, whole days for daily means and whole months for monthly means, both ends
   included;
@@ -342,8 +346,8 @@ Docker, where nginx forwards `/api`).
 ## Tests and continuous integration
 
 ```bash
-cd backend && pytest && ruff check . && ruff format --check .    # 127 tests
-cd frontend && npm test && npm run build                         # 47 tests, type check, build
+cd backend && pytest && ruff check . && ruff format --check .    # 129 tests
+cd frontend && npm test && npm run build                         # 48 tests, type check, build
 ```
 
 No test calls the real AEMET API. The AEMET client is tested with a fake HTTP transport, the

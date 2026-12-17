@@ -10,7 +10,7 @@ type Latest =
   | { status: "loading" }
   | { status: "found"; datetime: string } // Madrid time, as the API sends it
   | { status: "none" } // no data in the last 24 months
-  | { status: "unknown" }; // the API could not tell (AEMET down, network...)
+  | { status: "unknown" }; // the API could not tell (AEMET down and nothing cached, too slow...)
 
 /**
  * The whole page. It owns the state; the components below only show it.
@@ -89,7 +89,7 @@ export function App() {
       {opening ? (
         <p className="card status" aria-live="polite">
           Looking for the newest data at AEMET… It can be months behind, so the first time this takes a few
-          seconds.
+          seconds (never more than 15).
         </p>
       ) : (
         <>
@@ -133,6 +133,6 @@ function LatestNote({ latest }: { latest: Latest }) {
     case "none":
       return <p className="hint">AEMET has no data of this station in the last two years.</p>;
     case "unknown":
-      return null;
+      return <p className="hint">The newest data of this station could not be checked right now.</p>;
   }
 }
