@@ -192,3 +192,67 @@ One entry per important decision: context, options, choice and reason.
   ~180 ms down to ~30 ms per operation on a slow disk). Upserts make a second download safe; one
   transaction keeps measurements and downloaded days consistent. The primary keys
   (station + time, station + day) are exactly what every query filters on, so no other index helps.
+
+## Front-end stack
+
+- **Context:** Part 3 asks for a table and, if possible, a chart; they value TypeScript and code
+  organisation. The users are not technical.
+- **Options:** server-rendered pages (Jinja); React, Vue or Svelte with Vite; chart libraries
+  Recharts, Chart.js, ECharts.
+- **Choice:** Vite + React + TypeScript and Recharts. Nothing else: no router, no state library,
+  no UI kit, no CSS framework. Logic lives in pure functions (`query.ts`, `format.ts`,
+  `chartData.ts`) tested with Vitest; components only draw.
+- **Reason:** React and TypeScript are the most common choice, so the next developer knows them.
+  Recharts is plain React components and covers line charts with tooltips. One page with one form
+  needs no router or state library.
+
+## The form follows the aggregation
+
+- **Context:** the API takes start and end as date-times with the end not included. Business
+  users think "from 1 to 15 January" and expect the 15th to be included.
+- **Options:** always ask for two date-times; change the inputs with the aggregation.
+- **Choice:** date-times (end not included) for raw and hourly; days for daily and months for
+  monthly, both ends included. The front-end turns them into the API's date-times. Dates are read
+  in Madrid time unless the user picks another zone; results are always in Madrid time.
+- **Reason:** each user picks what they think in, and every label says what is included. The API
+  keeps one simple rule; the translation is one tested function (`buildParams`).
+
+## Charts and table
+
+- **Context:** temperature, pressure and wind speed have different units and scales; a year of
+  10-minute data is 52,000 rows; some periods have few or no measurements.
+- **Options:** one chart with two y axes; one chart per data type; plot every point.
+- **Choice:** one small chart per data type, each with its own axis and fixed colour; gaps in the
+  data break the line; above 2,000 points the chart keeps one in every N and says so. The table
+  shows the first 500 rows and a "data coverage" column (⚠ below 50%); CSV download has every row.
+- **Reason:** two y axes invite false comparisons. A line across a gap would invent data. A mean
+  from 13% of the day looks as trustworthy as a full one unless we say so. Thousands of table rows
+  make the page slow, and traders who want every row want them in a spreadsheet anyway.
+
+## Times shown as the API sends them
+
+- **Context:** the browser converts dates to the user's own time zone when it parses them.
+- **Options:** parse with `Date` and format with `Intl`; rewrite the API's text.
+- **Choice:** the front-end shows the API's Madrid text ("15 Jan 2024 04:10 CET"), naming the
+  offset; it only parses dates to place points on the chart's time axis.
+- **Reason:** a trader in London sees the same times as one in Madrid and as the CSV. The repeated
+  hour in October stays readable (CEST, then CET).
+
+## Error messages for business users
+
+- **Context:** the API answers 422 (with a clear sentence or a FastAPI list), 502 and 503.
+- **Choice:** the front-end shows our own 422 and 503 sentences as they are, replaces FastAPI's
+  technical lists and every 502 with plain words, and checks the form before calling. A failed
+  `fetch` (server down, no network) gets its own message.
+- **Reason:** "AEMET rejected the API key" means nothing to a trader and leaks internals; "the end
+  must be after the start" is better said before a request.
+
+## CORS
+
+- **Context:** the front-end runs on another origin (port 5173 in development), so the browser
+  blocks it from reading API answers unless the API allows it.
+- **Options:** allow every origin (`*`); a list in the settings; serve both from one origin.
+- **Choice:** FastAPI's `CORSMiddleware` with `CORS_ORIGINS` from the settings (default: the Vite
+  dev server), GET only.
+- **Reason:** a closed list is the safe default and changes per environment without code. One
+  origin behind a reverse proxy would remove CORS; that belongs to the deployment (step 8).

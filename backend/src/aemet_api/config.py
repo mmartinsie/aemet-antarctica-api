@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     # Assumption to check with real data: how late does AEMET complete a day?
     cache_settle_days: int = 3
 
+    # Web pages allowed to call the API from a browser (Part 3). The default is the Vite
+    # development server. As an environment variable, a JSON list:
+    # CORS_ORIGINS='["https://traders.example.com"]'
+    cors_origins: list[str] = ["http://localhost:5173"]
+
     log_level: str = "INFO"
 
 

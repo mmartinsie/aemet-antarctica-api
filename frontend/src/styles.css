@@ -1,0 +1,326 @@
+/* Colours in one place. Dark mode follows the system setting with its own colours. */
+:root {
+  --page: #f9f9f9;
+  --surface: #ffffff;
+  --ink: #191919;
+  --secondary: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --border: #e0e0e0;
+  --accent: #257de0;
+  --critical: #dc3c3d;
+  --warning: #fbb315;
+  /* One fixed colour per data type, the same in every chart. */
+  --series-temperature: #257de0;
+  --series-pressure: #f47230;
+  --series-speed: #00b894;
+
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--ink);
+  background: var(--page);
+  line-height: 1.45;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0b0b0b;
+    --surface: #191919;
+    --ink: #efefef;
+    --secondary: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: #303030;
+    --accent: #338ced;
+    --series-temperature: #338ced;
+    --series-pressure: #e76624;
+    --series-speed: #00a888;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+  display: grid;
+  gap: 16px;
+}
+
+/* One column that may shrink below its content's width: a wide table then scrolls inside
+   its box instead of making the whole page wider than a phone screen. */
+main,
+.results,
+.charts {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+h1,
+h2 {
+  margin: 0;
+  line-height: 1.2;
+}
+h1 {
+  font-size: 1.6rem;
+}
+h2 {
+  font-size: 1.2rem;
+}
+
+.hint {
+  margin: 0;
+  color: var(--secondary);
+  font-size: 0.875rem;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+}
+
+/* ---------- Form ---------- */
+
+.query-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.wide {
+  grid-column: 1 / -1;
+}
+
+.field > label,
+.field > legend {
+  font-weight: 600;
+  font-size: 0.875rem;
+  padding: 0;
+  margin-bottom: 6px;
+}
+
+input,
+select,
+button {
+  font: inherit;
+  color: inherit;
+}
+
+select,
+input:not([type="checkbox"]):not([type="radio"]) {
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 1px solid var(--axis);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.segmented label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--axis);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.segmented label.selected {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  font-weight: 600;
+}
+
+.checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.checks label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+}
+
+button {
+  min-height: 38px;
+  padding: 6px 18px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+  cursor: pointer;
+}
+button.secondary {
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--axis);
+}
+button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* ---------- Messages ---------- */
+
+.error {
+  margin: 0;
+  padding: 12px 16px;
+  border-left: 4px solid var(--critical);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.error::before {
+  content: "⚠ ";
+  color: var(--critical);
+}
+
+.status {
+  margin: 0;
+  color: var(--secondary);
+}
+
+.empty {
+  margin: 0;
+  color: var(--secondary);
+}
+
+/* Old results while new ones load. */
+.stale {
+  opacity: 0.45;
+  transition: opacity 0.2s;
+}
+
+/* ---------- Results ---------- */
+
+.results {
+  display: grid;
+  gap: 16px;
+}
+
+.results-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.charts {
+  display: grid;
+  gap: 20px;
+}
+
+.chart {
+  margin: 0;
+}
+.chart figcaption {
+  margin-bottom: 4px;
+}
+.chart-title {
+  font-weight: 600;
+}
+
+/* Numbers line up in columns (axes and table). */
+.recharts-cartesian-axis-tick-value,
+td.number,
+th.number {
+  font-variant-numeric: tabular-nums;
+}
+
+.tooltip {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.15);
+  font-size: 0.875rem;
+  display: grid;
+  gap: 2px;
+}
+.tooltip-date {
+  font-weight: 600;
+}
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-right: 6px;
+}
+
+.table-wrap {
+  max-height: 480px;
+  overflow: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+th,
+td {
+  padding: 6px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--grid);
+  white-space: nowrap;
+}
+th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  font-weight: 600;
+  border-bottom-color: var(--axis);
+}
+.number {
+  text-align: right;
+}
+
+.low-coverage [aria-hidden="true"] {
+  color: var(--warning);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

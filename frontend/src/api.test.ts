@@ -1,0 +1,73 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError, errorMessage, fetchMeasurements, typesIn, type MeasurementsResponse } from "./api";
+
+describe("errorMessage", () => {
+  it("shows our own clear 422 messages as they are", () => {
+    const body = { detail: "The range is too short for daily aggregation: it must include most of one station day" };
+
+    expect(errorMessage(422, body)).toBe(body.detail);
+  });
+
+  it("replaces FastAPI's technical list of errors with one sentence", () => {
+    const body = { detail: [{ loc: ["query", "start"], msg: "Input should be a valid datetime" }] };
+
+    expect(errorMessage(422, body)).toBe("Some values in the form are not valid. Please check them.");
+  });
+
+  it("hides technical details of a bad answer from AEMET", () => {
+    expect(errorMessage(502, { detail: "AEMET rejected the API key" })).toMatch(/could not use/);
+  });
+
+  it("explains that AEMET is down, with or without a detail", () => {
+    expect(errorMessage(503, { detail: "AEMET is not available. Try again later." })).toBe(
+      "AEMET is not available. Try again later.",
+    );
+    expect(errorMessage(503, null)).toMatch(/AEMET is not available right now/);
+  });
+
+  it("gives a general message for anything else", () => {
+    expect(errorMessage(500, null)).toMatch(/error 500/);
+  });
+});
+
+describe("fetchMeasurements", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("turns a network failure into a message for the user", async () => {
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));
+
+    await expect(fetchMeasurements(new URLSearchParams())).rejects.toThrow(ApiError);
+    await expect(fetchMeasurements(new URLSearchParams())).rejects.toThrow(/cannot be reached/);
+  });
+
+  it("turns an error answer into a message for the user", async () => {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(new Response(JSON.stringify({ detail: "Bad range" }), { status: 422 })),
+    );
+
+    await expect(fetchMeasurements(new URLSearchParams())).rejects.toThrow("Bad range");
+  });
+
+  it("calls the measurements endpoint with the query string", async () => {
+    let calledUrl = "";
+    vi.stubGlobal("fetch", (url: string) => {
+      calledUrl = url;
+      return Promise.resolve(new Response(JSON.stringify({ data: [] }), { status: 200 }));
+    });
+
+    await fetchMeasurements(new URLSearchParams({ station: "juan_carlos_i" }));
+
+    expect(calledUrl).toBe("http://localhost:8000/api/v1/measurements?station=juan_carlos_i");
+  });
+});
+
+describe("typesIn", () => {
+  it("finds the data types of a response in a fixed order", () => {
+    const response = {
+      data: [{ Station: "x", Datetime: "y", "Speed (m/s)": 1, "Temperature (ºC)": null }],
+    } as unknown as MeasurementsResponse;
+
+    expect(typesIn(response)).toEqual(["temperature", "speed"]);
+    expect(typesIn({ ...response, data: [] })).toEqual([]);
+  });
+});

@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 
 from aemet_api.api import router
 from aemet_api.config import get_settings
@@ -52,6 +53,9 @@ def create_app() -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
+    # The front-end runs on another origin (another port in development), so the browser
+    # only lets it read our answers if we say that origin is allowed. Read-only API: GET.
+    app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["GET"])
     app.include_router(router)
 
     @app.get("/health", tags=["ops"])
