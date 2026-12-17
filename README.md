@@ -5,6 +5,23 @@ two Spanish Antarctic stations (Juan Carlos I and Gabriel de Castilla), using AE
 
 > Work in progress. This README will grow with each part of the challenge.
 
+## Run everything with Docker
+
+Requirements: Docker with Compose v2.
+
+```bash
+export AEMET_API_KEY=your-key      # or write AEMET_API_KEY=... in a .env file in this folder
+docker compose up --build
+```
+
+- Web page: http://localhost:8080
+- API and its interactive docs: http://localhost:8000/docs
+
+The page's nginx forwards `/api` to the API, so the browser talks to one address. The cache
+lives in the Docker volume `cache`: `docker compose down` keeps it, `docker compose down
+--volumes` deletes it. Logs: `docker compose logs -f api`. The key is given to the container
+when it starts and is never stored in an image; note that `docker compose config` prints it.
+
 ## Run the backend locally
 
 Requirements: Python 3.11 or newer.
@@ -73,10 +90,27 @@ npm test                           # Vitest: the pure functions (no browser, no 
 npm run build                      # type check (tsc) and production build
 ```
 
+## Continuous integration
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` and every pull
+request:
+
+| Job | What it checks |
+|---|---|
+| `backend` | `ruff check`, `ruff format --check` and `pytest`, on Python 3.11 and 3.12 |
+| `frontend` | `npm ci`, Vitest, type check and production build |
+| `docker` | after the two above: builds the images, starts Compose and calls the page and the API through nginx |
+
+No job needs the AEMET key: the tests never call AEMET.
+
 ## Project structure
 
 ```
+compose.yaml           Docker Compose: services api and web, volume for the cache
+.github/workflows/
+  ci.yml               Continuous integration (GitHub Actions)
 backend/
+  Dockerfile           Image of the API (non-root user, cache in /data)
   src/aemet_api/
     main.py            FastAPI app factory, HTTP pool, cache start-up, CORS, /health, /health/ready
     api.py             HTTP layer: parameters, validation, error codes
@@ -92,6 +126,8 @@ backend/
       errors.py        Our own error types
   tests/
 frontend/
+  Dockerfile           Image of the page: Node builds it, nginx serves it
+  nginx.conf           nginx: serves the page, forwards /api and /health to the API
   index.html           The page; loads src/main.tsx
   src/
     main.tsx           Entry point: draws <App /> in the page

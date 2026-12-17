@@ -1,0 +1,85 @@
+# Continuous integration. On every push to main and every pull request, GitHub starts clean
+# virtual machines ("runners") and runs these jobs. A red job blocks nothing by itself, but
+# shows the change is broken before anyone merges or deploys it.
+#
+# No secrets: the tests never call AEMET, so the real API key is never needed here.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# The token GitHub gives each run can only read the repository.
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        # The oldest version pyproject.toml accepts, and the one in the Docker image.
+        python: ["3.11", "3.12"]
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip # reuse downloaded packages between runs
+          cache-dependency-path: backend/pyproject.toml
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: pytest
+
+  frontend:
+    name: Front-end
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci # exactly the versions in package-lock.json
+      - run: npm test
+      - run: npm run build # type check (tsc), then the production build
+
+  docker:
+    name: Docker Compose starts
+    # Only when the code checks pass: no point building images of broken code.
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      AEMET_API_KEY: not-a-real-key # compose.yaml requires one; nothing here calls AEMET
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the images and start them
+        # --wait: return when the API is healthy, or fail.
+        run: docker compose up --build --detach --wait
+      - name: Smoke test through nginx (page, API health, API validation)
+        run: |
+          curl --fail --silent --show-error http://localhost:8080/ | grep --quiet 'id="root"'
+          curl --fail --silent --show-error http://localhost:8080/health/ready
+          status=$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            'http://localhost:8080/api/v1/measurements?station=vostok')
+          test "$status" = 422
+      - name: Show the logs if something failed
+        if: failure()
+        run: docker compose logs
+      - name: Stop and remove everything
+        if: always()
+        run: docker compose down --volumes

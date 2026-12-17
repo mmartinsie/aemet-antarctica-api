@@ -256,3 +256,58 @@ One entry per important decision: context, options, choice and reason.
   dev server), GET only.
 - **Reason:** a closed list is the safe default and changes per environment without code. One
   origin behind a reverse proxy would remove CORS; that belongs to the deployment (step 8).
+
+## Continuous integration with GitHub Actions
+
+- **Context:** the checks must run on every change, on a clean machine, not only on mine.
+- **Options:** run them by hand; GitHub Actions; another CI service (GitLab CI, Jenkins).
+- **Choice:** one workflow, three jobs: `backend` (ruff and pytest on Python 3.11 and 3.12),
+  `frontend` (Vitest, type check, build) and `docker` (start Compose and call the page and the
+  API through nginx), the last one only when the first two pass. Read-only token, no secrets,
+  pip and npm caches, a time limit per job.
+- **Reason:** the repository lives on GitHub. No secret is needed because no test calls AEMET.
+  The Docker job catches what unit tests cannot see: a broken Dockerfile or wrong wiring.
+  Limitation: Python dependencies only have lower bounds, so CI and the image install the newest
+  versions; a lock file (pip-tools or uv) would make builds repeatable. The front-end is locked.
+
+## Docker: two images, nginx in front
+
+- **Context:** start the backend and the front-end with one command.
+- **Options:** the Vite development server in a container; FastAPI also serving the built page;
+  nginx serving the page and forwarding API calls.
+- **Choice:** service `api` (Python slim image, uvicorn) and service `web` (multi-stage build:
+  Node builds the page, then only nginx and the built files). nginx forwards `/api` and `/health`
+  to `api`. Page on port 8080; the API also on 8000 for curl and Swagger.
+- **Reason:** close to production: a web server serves static files and Node is not in the final
+  image. The browser sees one origin, so CORS is not used in Docker. Each part keeps its image.
+
+## nginx asks Docker's DNS again for the API address
+
+- **Context:** found while testing Compose. nginx resolves `api` once, at start-up. When Compose
+  recreated the API container with a new address, nginx kept sending API calls to the old one,
+  which another container had taken (it answered our requests with its own 404).
+- **Choice:** `resolver 127.0.0.11 valid=10s` (Docker's DNS) and the address in a variable, so
+  nginx resolves it again at most every 10 seconds.
+- **Reason:** reproduced, fixed and checked again with the same experiment. Without it, a deploy
+  that only recreates the API can send traffic to the wrong place until nginx restarts.
+
+## Secrets and settings in containers
+
+- **Context:** the AEMET key must never be in an image or in the repository.
+- **Choice:** `compose.yaml` takes `AEMET_API_KEY` from the shell or from a `.env` file next to
+  it, stops with a clear message when it is missing, and gives it to the container when it starts.
+  `.dockerignore` keeps `.env` out of the build; the API runs as a normal user; `DATABASE_PATH`
+  is fixed in the image to the volume.
+- **Reason:** an environment variable is what the challenge asks, and the image can be shared.
+  Limitation: anyone who can use Docker on the host can read it (`docker inspect`); Docker
+  secrets or a secret manager would be the next step.
+
+## SQLite on a named volume, one API process
+
+- **Context:** the cache must survive restarts and new images; the download lock lives in memory.
+- **Choice:** a named volume `cache` mounted at `/data`; one uvicorn process (its thread pool
+  serves concurrent requests); health check on `/health/ready`; `web` starts when `api` is
+  healthy; both restart unless stopped by hand.
+- **Reason:** Docker manages the volume (no host folder permissions; SQLite's WAL needs a local
+  disk, not a network share). Several processes would still give correct data (upserts) but could
+  download the same days twice. Scaling out needs a shared database (see the concurrency entry).

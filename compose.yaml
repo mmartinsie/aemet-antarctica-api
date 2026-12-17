@@ -1,0 +1,40 @@
+# Start the whole app with one command:   docker compose up --build
+#   Web page:            http://localhost:8080
+#   API and its docs:    http://localhost:8000/docs
+#
+# The AEMET key comes from your shell (export AEMET_API_KEY=...) or from a .env file next to
+# this one. It is given to the container when it starts; it is never stored in an image.
+
+services:
+  api:
+    build: ./backend
+    environment:
+      AEMET_API_KEY: ${AEMET_API_KEY:?Set AEMET_API_KEY in your shell or in a .env file next to compose.yaml}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - cache:/data # the SQLite cache survives restarts and new images
+    ports:
+      - "8000:8000"
+    healthcheck:
+      # Healthy = the cache database answers. The slim image has no curl: Python does it.
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready')
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  web:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      api:
+        condition: service_healthy # nginx needs the "api" name to exist when it starts
+    restart: unless-stopped
+
+volumes:
+  cache:
