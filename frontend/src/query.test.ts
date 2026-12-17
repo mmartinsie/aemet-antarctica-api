@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, addMonths, buildParams, defaultValues, validate, type FormValues } from "./query";
+import { addDays, addMonths, buildParams, defaultValues, rangesUntil, validate, type FormValues } from "./query";
 
 function form(changes: Partial<FormValues> = {}): FormValues {
   return {
@@ -101,5 +101,16 @@ describe("calendar helpers", () => {
     expect(values.aggregation).toBe("daily");
     expect(values.ranges.date).toEqual({ start: "2024-01-31", end: "2024-02-29" });
     expect(values.ranges.month).toEqual({ start: "2023-03", end: "2024-02" });
+  });
+
+  it("builds ranges that end on the newest day with data", () => {
+    // AEMET's newest data in December 2026: 13 March 2026.
+    expect(rangesUntil("2026-03-13")).toEqual({
+      datetime: { start: "2026-03-13T00:00", end: "2026-03-14T00:00" },
+      date: { start: "2026-02-12", end: "2026-03-13" }, // 30 days, both included
+      month: { start: "2025-03", end: "2026-02" }, // March 2026 is not complete yet
+    });
+    // On the last day of a month, that month is complete and included.
+    expect(rangesUntil("2026-03-31").month).toEqual({ start: "2025-04", end: "2026-03" });
   });
 });

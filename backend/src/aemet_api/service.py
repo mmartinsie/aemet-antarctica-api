@@ -38,6 +38,9 @@ MAX_CHUNK = pd.DateOffset(months=1)
 ONE_DAY = timedelta(days=1)
 MEASUREMENTS_PER_DAY = 144  # one every 10 minutes
 
+# How far back latest_measurement looks: AEMET was 9 months behind in December 2026.
+LATEST_LOOKBACK_MONTHS = 24
+
 # One lock per station, shared by every request of this process (FastAPI serves `def`
 # endpoints from a thread pool). Only one request at a time downloads a station's data;
 # the others wait and then find it in the cache, instead of calling AEMET again.
@@ -165,6 +168,26 @@ class MeasurementService:
             station_name=query.station.display_name,
             station_tz=query.station.timezone,
         )
+
+    def latest_measurement(self, station: Station) -> datetime | None:
+        """The newest measurement of `station` with a valid value (UTC), or None.
+
+        AEMET has no "latest data" call and can publish months late, so we look back one
+        UTC calendar month at a time (one AEMET call each), newest first, through the
+        cache: the first time it costs one call per month without data; after that the
+        cached days answer, and the empty ones are asked again only once they expire.
+        """
+        now = self._clock()
+        month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
+        for _ in range(LATEST_LOOKBACK_MONTHS):
+            month_end = (pd.Timestamp(month_start) + MAX_CHUNK).to_pydatetime()
+            days = [day for day in utc_days(month_start, month_end) if day_start(day) <= now]
+            self._update_cache(station, days, now)
+            latest = self._store.latest(station.aemet_id, month_start, month_end)
+            if latest is not None:
+                return latest
+            month_start = (pd.Timestamp(month_start) - MAX_CHUNK).to_pydatetime()
+        return None
 
     def _update_cache(self, station: Station, days: list[date], now: datetime) -> None:
         """Download the days that are missing from the cache or no longer fresh."""

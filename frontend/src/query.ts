@@ -95,20 +95,31 @@ export function addMonths(month: string, months: number): string {
   return new Date(Date.UTC(year, monthNumber - 1 + months, 1)).toISOString().slice(0, 7);
 }
 
-/** First values of the form: the last 30 complete days, by day, all data types. */
+/**
+ * Ranges that end on `lastDay` ("2026-03-13"): that day for date-times, the 30 days up to it,
+ * and the 12 complete months before the day after it.
+ */
+export function rangesUntil(lastDay: string): Record<RangeKind, Range> {
+  const nextDay = addDays(lastDay, 1);
+  const nextDayMonth = nextDay.slice(0, 7);
+  return {
+    datetime: { start: `${lastDay}T00:00`, end: `${nextDay}T00:00` },
+    date: { start: addDays(lastDay, -29), end: lastDay },
+    month: { start: addMonths(nextDayMonth, -12), end: addMonths(nextDayMonth, -1) },
+  };
+}
+
+/**
+ * First values of the form: the last 30 complete days, by day, all data types. When the page
+ * learns where AEMET's data ends, it moves the ranges there with rangesUntil.
+ */
 export function defaultValues(now: Date = new Date()): FormValues {
   const pad = (n: number) => String(n).padStart(2, "0");
   const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  const yesterday = addDays(today, -1);
-  const thisMonth = today.slice(0, 7);
   return {
     station: "juan_carlos_i",
     aggregation: "daily",
-    ranges: {
-      datetime: { start: `${yesterday}T00:00`, end: `${today}T00:00` },
-      date: { start: addDays(today, -30), end: yesterday },
-      month: { start: addMonths(thisMonth, -12), end: addMonths(thisMonth, -1) },
-    },
+    ranges: rangesUntil(addDays(today, -1)),
     timezone: "",
     customTimezone: "",
     dataTypes: [...DATA_TYPES],

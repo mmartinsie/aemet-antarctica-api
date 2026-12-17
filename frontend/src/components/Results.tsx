@@ -33,7 +33,10 @@ export function Results({ response }: { response: MeasurementsResponse }) {
       </header>
 
       {data.length === 0 ? (
-        <p className="card empty">There are no measurements for this station and period.</p>
+        <p className="card empty">
+          There are no measurements for this station and period. AEMET can publish Antarctic data months late:
+          see the newest data under the form.
+        </p>
       ) : (
         <>
           <div className="card">

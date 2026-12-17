@@ -1,6 +1,8 @@
 """HTTP layer: parameters, validation and error codes. No business logic here."""
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Annotated, Any
 
@@ -33,6 +35,14 @@ class MeasurementsResponse(BaseModel):
     data: list[dict[str, Any]]
 
 
+class LatestResponse(BaseModel):
+    station: str
+    latest: datetime | None = Field(
+        description="Newest measurement with a valid value (Madrid time); "
+        "null if there is none in the last 24 months"
+    )
+
+
 def get_service(request: Request) -> MeasurementService:
     """Dependency: one service per request, over the app's shared HTTP pool and cache."""
     settings: Settings = get_settings()
@@ -50,14 +60,38 @@ def get_service(request: Request) -> MeasurementService:
     return MeasurementService(client, request.app.state.store, policy)
 
 
+@contextmanager
+def aemet_errors_as_http() -> Iterator[None]:
+    """Turn AEMET failures into the HTTP answers our users get, the same for every endpoint."""
+    try:
+        yield
+    except AemetUnavailableError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="AEMET is not available right now. Please try again in a few minutes.",
+            headers={"Retry-After": "60"},
+        ) from exc
+    except AemetAuthError as exc:
+        # Our key is wrong or blocked: an operations problem, not the user's.
+        logger.error("AEMET authentication failed: %s", exc)
+        raise HTTPException(status_code=502, detail="Upstream authentication failed") from exc
+    except AemetResponseError as exc:
+        raise HTTPException(status_code=502, detail="AEMET returned an invalid answer") from exc
+
+
+_AEMET_ERRORS: dict[int | str, dict[str, Any]] = {
+    502: {"description": "AEMET answered with an error or unreadable data"},
+    503: {"description": "AEMET is unavailable; try again later"},
+}
+
+
 @router.get(
     "/measurements",
     response_model=MeasurementsResponse,
     summary="Weather measurements of one Antarctic station",
     responses={
         422: {"description": "Invalid parameters (dates, time zone, range)"},
-        502: {"description": "AEMET answered with an error or unreadable data"},
-        503: {"description": "AEMET is unavailable; try again later"},
+        **_AEMET_ERRORS,
     },
 )
 def get_measurements(
@@ -119,20 +153,8 @@ def get_measurements(
         data_types=[t for t in DataType if t in selected],  # always in the same order
     )
 
-    try:
+    with aemet_errors_as_http():
         data = service.get_measurements(query)
-    except AemetUnavailableError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="AEMET is not available right now. Please try again in a few minutes.",
-            headers={"Retry-After": "60"},
-        ) from exc
-    except AemetAuthError as exc:
-        # Our key is wrong or blocked: an operations problem, not the user's.
-        logger.error("AEMET authentication failed: %s", exc)
-        raise HTTPException(status_code=502, detail="Upstream authentication failed") from exc
-    except AemetResponseError as exc:
-        raise HTTPException(status_code=502, detail="AEMET returned an invalid answer") from exc
 
     return MeasurementsResponse(
         station=station.display_name,
@@ -142,4 +164,25 @@ def get_measurements(
         period_end=end_at.astimezone(MADRID),
         count=len(data),
         data=data,
+    )
+
+
+@router.get(
+    "/stations/{station}/latest",
+    response_model=LatestResponse,
+    summary="Where the published data of one station ends",
+    description="AEMET can publish months late, so 'the last 30 days' may be empty. The page "
+    "uses this to open on the newest data. The first call can take a few seconds (one AEMET "
+    "call per month without data); later calls come from the cache.",
+    responses=_AEMET_ERRORS,
+)
+def get_latest(
+    service: Annotated[MeasurementService, Depends(get_service)],
+    station: Station,
+) -> LatestResponse:
+    with aemet_errors_as_http():
+        latest = service.latest_measurement(station)
+    return LatestResponse(
+        station=station.display_name,
+        latest=latest.astimezone(MADRID) if latest else None,
     )

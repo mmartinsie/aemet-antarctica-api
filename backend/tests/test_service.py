@@ -240,6 +240,32 @@ def test_cache_policy(downloaded_at, measurements, now, fresh) -> None:
     assert CachePolicy().is_fresh(date(2024, 1, 15), download, now) is fresh
 
 
+# --- Where the published data ends ---------------------------------------------------
+
+
+def test_latest_measurement_looks_back_one_month_at_a_time(service, source) -> None:
+    # Today is 16 Dec 2026 and AEMET's newest data is from 13 March, like in reality.
+    source.last_published = utc(2026, 3, 13, 19, 50)
+
+    assert service.latest_measurement(Station.JUAN_CARLOS_I) == utc(2026, 3, 13, 19, 50)
+    # One call per UTC month, newest first, from December (up to today) to March.
+    assert source.calls[0] == (utc(2026, 12, 1), utc(2026, 12, 17))
+    assert source.calls[1] == (utc(2026, 11, 1), utc(2026, 12, 1))
+    assert source.calls[-1] == (utc(2026, 3, 1), utc(2026, 4, 1))
+    assert len(source.calls) == 10
+
+    # The second time, everything comes from the cache.
+    assert service.latest_measurement(Station.JUAN_CARLOS_I) == utc(2026, 3, 13, 19, 50)
+    assert len(source.calls) == 10
+
+
+def test_latest_measurement_gives_up_after_24_months(service, source) -> None:
+    source.last_published = utc(2020, 1, 1)
+
+    assert service.latest_measurement(Station.JUAN_CARLOS_I) is None
+    assert len(source.calls) == 24
+
+
 # --- High availability --------------------------------------------------------------
 
 

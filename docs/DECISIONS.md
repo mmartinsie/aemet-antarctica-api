@@ -258,6 +258,22 @@ One entry per important decision: context, options, choice and reason.
 - **Reason:** "AEMET rejected the API key" means nothing to a trader and leaks internals; "the end
   must be after the start" is better said before a request.
 
+## The page opens on the newest data
+
+- **Context:** in December 2026 AEMET had no Antarctic data after 13 March 2026, so a page that
+  opens on "the last 30 days" showed nothing to a first-time user. AEMET has no call that says
+  where the data ends.
+- **Options:** a fixed default range written in the code; keep "the last 30 days" and explain the
+  empty result; a `latest` endpoint that finds the newest data.
+- **Choice:** `GET /api/v1/stations/{station}/latest` looks back one UTC calendar month at a time
+  (one AEMET call each, at most 24) through the cache and returns the newest measurement with a
+  valid value. The page asks for it when it opens and when the station changes, starts the form
+  on the 30 days up to that day, loads them at once, and says when the newest data is.
+- **Reason:** a fixed range is stale as soon as AEMET publishes again; an explanation still
+  shows an empty page. Going through the cache makes the search cheap after the first time
+  (1.2 s with real AEMET, then 0.01 s), keeps the downloaded months for the queries that
+  follow, and asks again for empty months only when they expire (3 hours).
+
 ## CORS
 
 - **Context:** the front-end runs on another origin (port 5173 in development), so the browser

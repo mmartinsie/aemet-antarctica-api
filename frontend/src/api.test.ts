@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, errorMessage, fetchMeasurements, typesIn, type MeasurementsResponse } from "./api";
+import {
+  ApiError,
+  errorMessage,
+  fetchLatest,
+  fetchMeasurements,
+  typesIn,
+  type MeasurementsResponse,
+} from "./api";
 
 describe("errorMessage", () => {
   it("shows our own clear 422 messages as they are", () => {
@@ -58,6 +65,35 @@ describe("fetchMeasurements", () => {
     await fetchMeasurements(new URLSearchParams({ station: "juan_carlos_i" }));
 
     expect(calledUrl).toBe("http://localhost:8000/api/v1/measurements?station=juan_carlos_i");
+  });
+});
+
+describe("fetchLatest", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("returns where the station's data ends, or null", async () => {
+    const calledUrls: string[] = [];
+    const answers = ["2026-03-13T20:50:00+01:00", null];
+    vi.stubGlobal("fetch", (url: string) => {
+      calledUrls.push(url);
+      const body = { station: "Meteo Station Juan Carlos I", latest: answers.shift() };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    });
+
+    expect(await fetchLatest("juan_carlos_i")).toBe("2026-03-13T20:50:00+01:00");
+    expect(await fetchLatest("gabriel_de_castilla")).toBeNull();
+    expect(calledUrls).toEqual([
+      "http://localhost:8000/api/v1/stations/juan_carlos_i/latest",
+      "http://localhost:8000/api/v1/stations/gabriel_de_castilla/latest",
+    ]);
+  });
+
+  it("explains errors like the other calls", async () => {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(new Response(JSON.stringify({ detail: "AEMET is down" }), { status: 503 })),
+    );
+
+    await expect(fetchLatest("juan_carlos_i")).rejects.toThrow("AEMET is down");
   });
 });
 

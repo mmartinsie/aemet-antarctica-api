@@ -1,6 +1,6 @@
 /**
- * Talking to our backend: the types of its JSON and the call to its endpoint.
- * The types mirror the response of GET /api/v1/measurements (backend/src/aemet_api/api.py).
+ * Talking to our backend: the types of its JSON and the calls to its endpoints.
+ * The types mirror the responses in backend/src/aemet_api/api.py.
  */
 
 export type StationId = "juan_carlos_i" | "gabriel_de_castilla";
@@ -63,10 +63,27 @@ const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 /** An error whose message is written for the user. */
 export class ApiError extends Error {}
 
-export async function fetchMeasurements(params: URLSearchParams): Promise<MeasurementsResponse> {
+export function fetchMeasurements(params: URLSearchParams): Promise<MeasurementsResponse> {
+  return getJson<MeasurementsResponse>(`/api/v1/measurements?${params}`);
+}
+
+/** Response of GET /api/v1/stations/{station}/latest. */
+interface LatestResponse {
+  station: string;
+  /** Newest measurement with a valid value, Madrid time; null if none in the last 24 months. */
+  latest: string | null;
+}
+
+/** Where the station's published data ends: AEMET can be months late. */
+export async function fetchLatest(station: StationId): Promise<string | null> {
+  return (await getJson<LatestResponse>(`/api/v1/stations/${station}/latest`)).latest;
+}
+
+/** GET one of our endpoints. Any failure becomes an ApiError with a message for the user. */
+async function getJson<T>(path: string): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`${API_URL}/api/v1/measurements?${params}`);
+    response = await fetch(`${API_URL}${path}`);
   } catch {
     // fetch only fails like this when there is no answer at all (network, server down, CORS).
     throw new ApiError("The data service cannot be reached. Check your connection and try again.");
@@ -75,7 +92,7 @@ export async function fetchMeasurements(params: URLSearchParams): Promise<Measur
     const body: unknown = await response.json().catch(() => null);
     throw new ApiError(errorMessage(response.status, body));
   }
-  return (await response.json()) as MeasurementsResponse;
+  return (await response.json()) as T;
 }
 
 /** Turn an error answer of the API into a message for a business user. */

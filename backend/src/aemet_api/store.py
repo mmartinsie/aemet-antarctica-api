@@ -150,6 +150,17 @@ class MeasurementStore:
         df.index = pd.DatetimeIndex(times, name="time")
         return df[COLUMNS].astype(float)  # NULL -> NaN
 
+    def latest(self, station_id: str, start: datetime, end: datetime) -> datetime | None:
+        """The newest measurement in [start, end) with at least one valid value, if any."""
+        query = (
+            "SELECT MAX(time) FROM measurements WHERE station = ? AND time >= ? AND time < ? "
+            "AND (temp IS NOT NULL OR pres IS NOT NULL OR vel IS NOT NULL)"
+        )
+        params = (station_id, _to_text(start), _to_text(end))
+        with closing(self._connect()) as conn:
+            (newest,) = conn.execute(query, params).fetchone()
+        return _from_text(newest) if newest else None
+
     def downloads(self, station_id: str, days: list[date]) -> dict[date, Download]:
         """The last download of each of `days`. Days never downloaded are absent."""
         if not days:

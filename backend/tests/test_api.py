@@ -177,3 +177,59 @@ def test_aemet_errors_are_translated(error, status, store) -> None:
     assert response.status_code == status
     if status == 503:
         assert response.headers["Retry-After"] == "60"
+
+
+# --- GET /api/v1/stations/{station}/latest -----------------------------------------
+
+
+class SourceUntil:
+    """A fake AEMET whose newest data is at `last` (the real one can be months late)."""
+
+    def __init__(self, last: datetime) -> None:
+        self.last = last
+
+    def fetch_antarctica(self, station, start, end):
+        end = min(end, self.last)
+        return rows_between(start, end) if start <= end else []
+
+
+def latest_client(source, store) -> TestClient:
+    def clock() -> datetime:
+        return utc(2024, 3, 20)  # a fixed "now", so the months looked back are known
+
+    app = create_app()
+    app.dependency_overrides[get_service] = lambda: MeasurementService(source, store, clock=clock)
+    return TestClient(app)
+
+
+def test_latest_gives_the_newest_data_in_madrid_time(store) -> None:
+    client = latest_client(SourceUntil(utc(2024, 1, 15, 12)), store)
+
+    response = client.get("/api/v1/stations/juan_carlos_i/latest")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "station": "Meteo Station Juan Carlos I",
+        "latest": "2024-01-15T13:00:00+01:00",
+    }
+
+
+def test_latest_is_null_without_data_in_24_months(store) -> None:
+    client = latest_client(SourceUntil(utc(2020, 1, 1)), store)
+
+    assert client.get("/api/v1/stations/gabriel_de_castilla/latest").json()["latest"] is None
+
+
+def test_latest_of_an_unknown_station_gives_422(store) -> None:
+    client = latest_client(SourceUntil(utc(2024, 1, 15)), store)
+
+    assert client.get("/api/v1/stations/vostok/latest").status_code == 422
+
+
+def test_latest_translates_aemet_errors(store) -> None:
+    client = latest_client(FakeSource(AemetUnavailableError("down")), store)
+
+    response = client.get("/api/v1/stations/juan_carlos_i/latest")
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "60"

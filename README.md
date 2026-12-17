@@ -44,7 +44,9 @@ export AEMET_API_KEY=your-key      # or write AEMET_API_KEY=... in a .env file i
 docker compose up --build
 ```
 
-- Web page: http://localhost:8080
+- Web page: http://localhost:8080. It opens on the 30 days up to the newest data AEMET has
+  published and shows them (on 17 December 2026, AEMET had nothing after 13 March 2026). The
+  first time, finding that date takes a few seconds.
 - API and its interactive docs (Swagger): http://localhost:8000/docs
 
 The page's nginx forwards `/api` to the API, so the browser talks to one address. The cache
@@ -142,6 +144,18 @@ Answer of `station=juan_carlos_i&start=2024-01-15T00:00:00&end=2024-01-16T00:00:
 | `502` | AEMET rejected our key or sent something we cannot read (details in the logs, not in the answer) |
 | `503` | AEMET is down or out of quota and the cache does not have the data; header `Retry-After: 60` |
 
+Where a station's published data ends, since AEMET can be months late:
+
+```bash
+curl "http://localhost:8000/api/v1/stations/juan_carlos_i/latest"
+# {"station":"Meteo Station Juan Carlos I","latest":"2026-03-13T20:50:00+01:00"}
+```
+
+`latest` is the newest measurement with a valid value, in Madrid time, or `null` if there is
+none in the last 24 months. AEMET has no call for this, so the API looks back one UTC month
+at a time through the cache: the first answer took 1.2 s with real AEMET (ten months without
+data), the next ones 0.01 s. Same `502`/`503` errors as above.
+
 Other endpoints: `/health` (the process answers), `/health/ready` (the cache database
 answers), `/docs` (Swagger).
 
@@ -235,7 +249,7 @@ calls (16 and 17 December 2026); each one is handled in the code and covered by 
 | **End before start, or a date without the `UTC` suffix** (`estado` 400, with a badly written message) | Our API checks the range first (`422` with a clear message); dates always go to AEMET in UTC as `AAAA-MM-DDTHH:MM:SSUTC` | `test_invalid_parameters_give_422_with_a_clear_message`, `test_dates_are_sent_to_aemet_in_utc` |
 | **"No data" is ambiguous**: a future date and a station that does not exist both give `estado` 404 | Only the two valid station ids can be sent, and days that have not started are never requested, so a 404 can only mean "no data": an empty result | `test_no_data_returns_empty_list`, `test_days_that_have_not_started_are_not_requested`, `test_values_outside_the_allowed_lists_give_422` |
 | **`fhora` is in UTC** (`2024-01-15T00:10:00Z`), every 10 minutes. Checked: at Juan Carlos I the solar radiation curve (`radWM2`) is centred at 16:08 in `fhora`, and solar noon there is about 16:10 UTC | Read as UTC, stored in UTC, written in Madrid time with the offset | `test_returns_measurements_in_madrid_time` |
-| **Months without data**: on 17 December 2026 there was nothing after 13 March 2026 19:50 UTC, for either station; every later range gives `estado` 404 | A downloaded day is final only when it has all 144 measurements; an empty or incomplete day is asked again after 3 hours, so data that AEMET publishes late is picked up, never frozen as a gap | `test_a_day_aemet_publishes_late_is_not_frozen`, `test_cache_policy` |
+| **Months without data**: on 17 December 2026 there was nothing after 13 March 2026 19:50 UTC, for either station; every later range gives `estado` 404 | A downloaded day is final only when it has all 144 measurements; an empty or incomplete day is asked again after 3 hours, so data that AEMET publishes late is picked up, never frozen as a gap. `GET /api/v1/stations/{station}/latest` finds where the data ends, and the page opens there instead of on an empty "last 30 days" | `test_a_day_aemet_publishes_late_is_not_frozen`, `test_cache_policy`, `test_latest_measurement_looks_back_one_month_at_a_time`, `test_latest_gives_the_newest_data_in_madrid_time` |
 | **Missing values are the string `"NaN"`**, not `null` | Converted to real missing values: `null` in the output, left out of means and counts | `test_nan_strings_become_null`, `test_samples_count_only_valid_measurements` |
 | **Rows sometimes come out of order** | Sorted by time; a repeated timestamp keeps the last row | `test_rows_out_of_order_are_sorted_and_duplicates_removed` |
 | **The range includes both ends**: one day returns 145 rows (144 + 1) | Everything works on [start, end): the end is not included, so the border row is not counted twice, also between monthly chunks | `test_range_is_half_open`, `test_chunk_borders_are_not_counted_twice` |
@@ -282,6 +296,8 @@ and the app must keep working during business hours.
 
 For users who are not technical, the page:
 
+- opens on the 30 days up to the newest data AEMET has published for the station and shows
+  them at once, and says under the form when that newest data is (for the selected station);
 - changes its date inputs with the aggregation: date-times (end not included) for raw and
   hourly values, whole days for daily means and whole months for monthly means, both ends
   included;
@@ -321,8 +337,8 @@ Docker, where nginx forwards `/api`).
 ## Tests and continuous integration
 
 ```bash
-cd backend && pytest && ruff check . && ruff format --check .    # 120 tests
-cd frontend && npm test && npm run build                         # 44 tests, type check, build
+cd backend && pytest && ruff check . && ruff format --check .    # 127 tests
+cd frontend && npm test && npm run build                         # 47 tests, type check, build
 ```
 
 No test calls the real AEMET API. The AEMET client is tested with a fake HTTP transport, the
@@ -356,6 +372,8 @@ Each one, with its context, options and reason, is in
 - Retries only for temporary errors; AEMET errors become `502` or `503` for our users.
 - Cache by UTC day: a complete day is final after 3 days, anything else expires after 3
   hours; stale data rather than an error when AEMET is down.
+- AEMET can be months late, so the API finds where the data ends (looking back one month at a
+  time through the cache) and the page opens there, already showing the data.
 - SQLite with the standard library and WAL; one lock per station.
 - React + TypeScript + Recharts, no other libraries; logic in tested pure functions.
 - Two Docker images with nginx in front (one origin for the browser), the cache on a named
@@ -440,7 +458,7 @@ backend/
   src/aemet_api/
     main.py            FastAPI app factory, HTTP pool, cache start-up, CORS, /health, /health/ready
     api.py             HTTP layer: parameters, validation, error codes
-    service.py         Use case: download only what the cache lacks, build the dataset
+    service.py         Use case: download only what the cache lacks, build the dataset, find the newest data
     store.py           SQLite cache: measurements and downloaded days
     processing.py      Clean, filter, aggregate and format (pure functions)
     timezones.py       User time zones and DST gaps/overlaps
@@ -457,8 +475,8 @@ frontend/
   index.html           The page; loads src/main.tsx
   src/
     main.tsx           Entry point: draws <App /> in the page
-    App.tsx            The page and its state: form values, last answer, error, loading
-    api.ts             Types that mirror the API response, the call, messages for errors
+    App.tsx            The page and its state: form values, last answer, error, loading, newest data
+    api.ts             Types that mirror the API responses, the calls, messages for errors
     query.ts           Form values -> API parameters, form checks (pure functions)
     format.ts          Dates, numbers, coverage and CSV for people (pure functions)
     chartData.ts       Records -> chart points: gaps, thinning, axis ticks (pure functions)

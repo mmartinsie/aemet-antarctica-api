@@ -90,6 +90,18 @@ def test_downloads_count_the_measurements_of_each_day(store) -> None:
     assert counts == {date(2024, 1, 14): 1, DAY: 144, date(2024, 1, 16): 2}  # GdC not counted
 
 
+def test_latest_is_the_newest_row_with_a_valid_value(store) -> None:
+    rows = make_rows(utc(2024, 1, 15), 3) + make_rows(  # valid at 00:00, 00:10 and 00:20...
+        utc(2024, 1, 15, 0, 30), 2, temp="NaN", pres="NaN", vel="NaN"
+    )  # ...then two rows without any valid value
+    store.save(JCI, clean_rows(rows), [DAY], downloaded_at=utc(2024, 1, 20))
+    store.save(GDC, clean_rows(make_rows(utc(2024, 1, 15, 5), 1)), [DAY], utc(2024, 1, 20))
+
+    assert store.latest(JCI, utc(2024, 1, 15), utc(2024, 1, 16)) == utc(2024, 1, 15, 0, 20)
+    assert store.latest(JCI, utc(2024, 1, 15, 0, 20), utc(2024, 1, 15, 0, 20)) is None  # empty
+    assert store.latest(JCI, utc(2024, 2, 1), utc(2024, 3, 1)) is None
+
+
 def test_check_fails_when_the_schema_is_missing(tmp_path) -> None:
     store = MeasurementStore(str(tmp_path / "never-initialized.sqlite3"))
 
