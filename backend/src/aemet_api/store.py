@@ -3,7 +3,8 @@
 Two tables:
   * measurements: the clean 10-minute measurements, one row per station and UTC instant.
   * downloaded_days: which UTC days we already asked AEMET for, and when. A day with no
-    measurements but a row here is a real gap at AEMET, not something missing in the cache.
+    measurements but a row here is a gap at AEMET when we asked, not something missing in
+    the cache (AEMET may still publish it later: see service.CachePolicy).
 
 Good practices applied here:
   * WAL mode: readers do not block the writer and the writer does not block readers.
@@ -27,6 +28,7 @@ time order, and the database is easy to read with the sqlite3 command line.
 import math
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
 import pandas as pd
@@ -62,6 +64,27 @@ _UPSERT_DAY = """
 INSERT INTO downloaded_days (station, day, downloaded_at) VALUES (?, ?, ?)
 ON CONFLICT (station, day) DO UPDATE SET downloaded_at = excluded.downloaded_at
 """
+
+# Each downloaded day with the number of measurements stored for it. The count reads a
+# range of the measurements primary key: from 00:00 of the day to 00:00 of the next one.
+_DOWNLOADS = """
+SELECT d.day, d.downloaded_at, (
+    SELECT COUNT(*) FROM measurements AS m
+    WHERE m.station = d.station
+      AND m.time >= d.day || 'T00:00:00Z'
+      AND m.time < date(d.day, '+1 day') || 'T00:00:00Z'
+)
+FROM downloaded_days AS d
+WHERE d.station = ? AND d.day BETWEEN ? AND ?
+"""
+
+
+@dataclass(frozen=True)
+class Download:
+    """The last download of one UTC day."""
+
+    at: datetime  # when we asked AEMET (UTC)
+    measurements: int  # measurements stored for that day; 0 if AEMET had none
 
 
 class MeasurementStore:
@@ -127,20 +150,18 @@ class MeasurementStore:
         df.index = pd.DatetimeIndex(times, name="time")
         return df[COLUMNS].astype(float)  # NULL -> NaN
 
-    def download_times(self, station_id: str, days: list[date]) -> dict[date, datetime]:
-        """When each of `days` was last downloaded. Days never downloaded are absent."""
+    def downloads(self, station_id: str, days: list[date]) -> dict[date, Download]:
+        """The last download of each of `days`. Days never downloaded are absent."""
         if not days:
             return {}
-        query = (
-            "SELECT day, downloaded_at FROM downloaded_days "
-            "WHERE station = ? AND day BETWEEN ? AND ?"
-        )
         params = (station_id, min(days).isoformat(), max(days).isoformat())
         with closing(self._connect()) as conn:
-            found = conn.execute(query, params).fetchall()
+            found = conn.execute(_DOWNLOADS, params).fetchall()
         wanted = set(days)
-        times = {date.fromisoformat(day): _from_text(at) for day, at in found}
-        return {day: at for day, at in times.items() if day in wanted}
+        downloads = {
+            date.fromisoformat(day): Download(_from_text(at), count) for day, at, count in found
+        }
+        return {day: download for day, download in downloads.items() if day in wanted}
 
     def _connect(self) -> sqlite3.Connection:
         # timeout = busy timeout: wait for another writer instead of "database is locked".

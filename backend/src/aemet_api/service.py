@@ -27,7 +27,7 @@ import pandas as pd
 from aemet_api.aemet.errors import AemetError
 from aemet_api.processing import Aggregation, DataType, build_dataset, clean_rows
 from aemet_api.stations import Station
-from aemet_api.store import MeasurementStore
+from aemet_api.store import Download, MeasurementStore
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 MAX_CHUNK = pd.DateOffset(months=1)
 
 ONE_DAY = timedelta(days=1)
+MEASUREMENTS_PER_DAY = 144  # one every 10 minutes
 
 # One lock per station, shared by every request of this process (FastAPI serves `def`
 # endpoints from a thread pool). Only one request at a time downloads a station's data;
@@ -67,19 +68,22 @@ class MeasurementQuery:
 class CachePolicy:
     """When a downloaded day is still good.
 
-    * A day downloaded when it was already `settle` old is final: AEMET no longer changes
-      it, so we never download it again.
-    * Any other day (recent, or downloaded while it was recent) is downloaded again after
-      `ttl`, because AEMET may still add or correct its rows.
+    * A day is final, and never downloaded again, when it was downloaded once it was
+      already `settle` old AND it has all its measurements: AEMET no longer changes it.
+    * Any other day is downloaded again after `ttl`: a recent day, a day downloaded while
+      it was recent, or a day with missing measurements. AEMET may still add or correct
+      rows, and it can publish months late (checked with real calls, December 2026: no
+      Antarctic data after 13 March 2026), so a gap is never frozen in the cache.
     """
 
     ttl: timedelta = timedelta(hours=3)
     settle: timedelta = timedelta(days=3)
 
-    def is_fresh(self, day: date, downloaded_at: datetime, now: datetime) -> bool:
-        if downloaded_at >= day_start(day) + ONE_DAY + self.settle:
+    def is_fresh(self, day: date, download: Download, now: datetime) -> bool:
+        settled = download.at >= day_start(day) + ONE_DAY + self.settle
+        if settled and download.measurements >= MEASUREMENTS_PER_DAY:
             return True
-        return now - downloaded_at < self.ttl
+        return now - download.at < self.ttl
 
 
 DEFAULT_POLICY = CachePolicy()
@@ -181,11 +185,11 @@ class MeasurementService:
                 self._download(station, start, end, now)
 
     def _days_to_download(self, station: Station, days: list[date], now: datetime) -> list[date]:
-        downloaded = self._store.download_times(station.aemet_id, days)
+        downloads = self._store.downloads(station.aemet_id, days)
         return [
             day
             for day in days
-            if day not in downloaded or not self._policy.is_fresh(day, downloaded[day], now)
+            if day not in downloads or not self._policy.is_fresh(day, downloads[day], now)
         ]
 
     def _download(self, station: Station, start: datetime, end: datetime, now: datetime) -> None:
@@ -194,7 +198,7 @@ class MeasurementService:
         try:
             rows = self._source.fetch_antarctica(station, start, end)
         except AemetError as exc:
-            if len(self._store.download_times(station.aemet_id, days)) == len(days):
+            if len(self._store.downloads(station.aemet_id, days)) == len(days):
                 # We have every day of this call, only expired: better old data than none.
                 logger.warning(
                     "AEMET failed (%s): serving cached data for station=%s %s -> %s",

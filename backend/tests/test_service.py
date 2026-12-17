@@ -19,6 +19,7 @@ from aemet_api.service import (
     utc_days,
 )
 from aemet_api.stations import Station
+from aemet_api.store import Download
 
 
 def utc(*args: int) -> datetime:
@@ -26,19 +27,26 @@ def utc(*args: int) -> datetime:
 
 
 class FakeSource:
-    """Records each call and answers like AEMET (both ends of the range included)."""
+    """Records each call and answers like AEMET (both ends of the range included).
+
+    `last_published`: AEMET has nothing after this instant (like the real one, which had
+    no Antarctic data after 13 March 2026 when we checked in December 2026).
+    """
 
     def __init__(self, delay: float = 0.0) -> None:
         self.calls: list[tuple[datetime, datetime]] = []
         self.error: Exception | None = None
         self.delay = delay
+        self.last_published: datetime | None = None
 
     def fetch_antarctica(self, station, start, end):
         self.calls.append((start, end))
         time.sleep(self.delay)
         if self.error:
             raise self.error
-        return rows_between(start, end)
+        if self.last_published is not None:
+            end = min(end, self.last_published)
+        return rows_between(start, end) if start <= end else []
 
 
 class Clock:
@@ -195,20 +203,41 @@ def test_recent_days_are_downloaded_again_after_the_ttl(service, source, clock) 
     assert len(source.calls) == 2
 
 
+def test_a_day_aemet_publishes_late_is_not_frozen(service, source, clock) -> None:
+    # Like the real AEMET in December 2026: nothing published after 13 March.
+    source.last_published = utc(2026, 3, 13, 19, 50)
+    april = query(utc(2026, 4, 1), utc(2026, 4, 2))
+    assert service.get_measurements(april) == []  # downloaded long after it ended...
+
+    clock.now += timedelta(hours=1)
+    service.get_measurements(april)
+    assert len(source.calls) == 1  # ...the empty day is fresh for 3 hours, like a recent one
+
+    source.last_published = None  # AEMET publishes the missing months
+    clock.now += timedelta(hours=3)
+    assert len(service.get_measurements(april)) == 144
+    assert len(source.calls) == 2
+
+
 @pytest.mark.parametrize(
-    ("downloaded_at", "now", "fresh"),
+    ("downloaded_at", "measurements", "now", "fresh"),
     [
-        # Downloaded once the day was final (it ended on the 16th, + 3 days): never expires.
-        (utc(2024, 1, 20), utc(2026, 1, 1), True),
+        # Downloaded once the day was final (it ended on the 16th, + 3 days) and complete:
+        # never expires.
+        (utc(2024, 1, 20), 144, utc(2026, 1, 1), True),
         # Downloaded while recent: fresh for 3 hours...
-        (utc(2024, 1, 16, 10), utc(2024, 1, 16, 12), True),
-        (utc(2024, 1, 16, 10), utc(2024, 1, 16, 14), False),
+        (utc(2024, 1, 16, 10), 144, utc(2024, 1, 16, 12), True),
+        (utc(2024, 1, 16, 10), 144, utc(2024, 1, 16, 14), False),
         # ...and it does not become final by itself: it needs one more download.
-        (utc(2024, 1, 16, 10), utc(2026, 1, 1), False),
+        (utc(2024, 1, 16, 10), 144, utc(2026, 1, 1), False),
+        # Old but incomplete (AEMET may publish the rest later): fresh for 3 hours only.
+        (utc(2024, 1, 20), 0, utc(2024, 1, 20, 2), True),
+        (utc(2024, 1, 20), 120, utc(2026, 1, 1), False),
     ],
 )
-def test_cache_policy(downloaded_at, now, fresh) -> None:
-    assert CachePolicy().is_fresh(date(2024, 1, 15), downloaded_at, now) is fresh
+def test_cache_policy(downloaded_at, measurements, now, fresh) -> None:
+    download = Download(downloaded_at, measurements)
+    assert CachePolicy().is_fresh(date(2024, 1, 15), download, now) is fresh
 
 
 # --- High availability --------------------------------------------------------------

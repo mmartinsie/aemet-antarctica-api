@@ -225,7 +225,7 @@ All of the above is covered by tests in `test_timezones.py`, `test_processing.py
 ## Source issues and how I handle them
 
 The interviewer warned that the AEMET API has "bugs on purpose". These were seen with real
-calls (16 December 2026); each one is handled in the code and covered by a test.
+calls (16 and 17 December 2026); each one is handled in the code and covered by a test.
 
 | What AEMET does | How it is handled | Tests |
 |---|---|---|
@@ -234,7 +234,8 @@ calls (16 December 2026); each one is handled in the code and covered by a test.
 | **One month at most per call** (`estado` 400) | Ranges are split into calendar months in UTC: at most 13 calls for the 366-day limit, and only for days the cache lacks | `test_long_range_is_split_by_month`, `test_months_are_counted_in_utc`, `test_download_ranges_group_consecutive_days_up_to_one_month` |
 | **End before start, or a date without the `UTC` suffix** (`estado` 400, with a badly written message) | Our API checks the range first (`422` with a clear message); dates always go to AEMET in UTC as `AAAA-MM-DDTHH:MM:SSUTC` | `test_invalid_parameters_give_422_with_a_clear_message`, `test_dates_are_sent_to_aemet_in_utc` |
 | **"No data" is ambiguous**: a future date and a station that does not exist both give `estado` 404 | Only the two valid station ids can be sent, and days that have not started are never requested, so a 404 can only mean "no data": an empty result | `test_no_data_returns_empty_list`, `test_days_that_have_not_started_are_not_requested`, `test_values_outside_the_allowed_lists_give_422` |
-| **`fhora` is in UTC** (`2024-01-15T00:10:00Z`), every 10 minutes | Read as UTC, stored in UTC, written in Madrid time with the offset | `test_returns_measurements_in_madrid_time` |
+| **`fhora` is in UTC** (`2024-01-15T00:10:00Z`), every 10 minutes. Checked: at Juan Carlos I the solar radiation curve (`radWM2`) is centred at 16:08 in `fhora`, and solar noon there is about 16:10 UTC | Read as UTC, stored in UTC, written in Madrid time with the offset | `test_returns_measurements_in_madrid_time` |
+| **Months without data**: on 17 December 2026 there was nothing after 13 March 2026 19:50 UTC, for either station; every later range gives `estado` 404 | A downloaded day is final only when it has all 144 measurements; an empty or incomplete day is asked again after 3 hours, so data that AEMET publishes late is picked up, never frozen as a gap | `test_a_day_aemet_publishes_late_is_not_frozen`, `test_cache_policy` |
 | **Missing values are the string `"NaN"`**, not `null` | Converted to real missing values: `null` in the output, left out of means and counts | `test_nan_strings_become_null`, `test_samples_count_only_valid_measurements` |
 | **Rows sometimes come out of order** | Sorted by time; a repeated timestamp keeps the last row | `test_rows_out_of_order_are_sorted_and_duplicates_removed` |
 | **The range includes both ends**: one day returns 145 rows (144 + 1) | Everything works on [start, end): the end is not included, so the border row is not counted twice, also between monthly chunks | `test_range_is_half_open`, `test_chunk_borders_are_not_counted_twice` |
@@ -258,9 +259,10 @@ and the app must keep working during business hours.
 - **What is stored:** the clean 10-minute measurements, by station and UTC instant, plus which
   UTC days were downloaded and when. Each request downloads only the days the cache lacks or
   that have expired, so a range that overlaps an earlier one only costs the new days.
-- **Freshness:** a day downloaded when it was already 3 days old is final and is never
-  downloaded again. More recent days expire after 3 hours (both values are settings). Days
-  that have not started are never requested.
+- **Freshness:** a day downloaded when it was already 3 days old, with all its 144
+  measurements, is final and is never downloaded again. Any other day expires after 3 hours:
+  recent days, and old days that are empty or incomplete, because AEMET can publish months
+  late (both times are settings). Days that have not started are never requested.
 - **AEMET down:** if the cache has the days, even expired, they are served and a warning is
   logged. Only data never downloaded gives `503`. `/health/ready` checks the database, not
   AEMET, on purpose: the app can still answer.
@@ -308,8 +310,8 @@ Environment variables of the API (or a `backend/.env` file):
 | `AEMET_BACKOFF_SECONDS` | `1.0` | First wait between attempts (then doubled) |
 | `MAX_RANGE_DAYS` | `366` | Longest range of one request |
 | `DATABASE_PATH` | `aemet_cache.sqlite3` | SQLite file (`/data/...` in Docker) |
-| `CACHE_TTL_MINUTES` | `180` | When a recent day expires |
-| `CACHE_SETTLE_DAYS` | `3` | When a day is final |
+| `CACHE_TTL_MINUTES` | `180` | When a recent or incomplete day expires |
+| `CACHE_SETTLE_DAYS` | `3` | When a complete day is final |
 | `CORS_ORIGINS` | `["http://localhost:5173"]` | Web pages allowed to call the API from a browser |
 | `LOG_LEVEL` | `INFO` | Logging level |
 
@@ -319,7 +321,7 @@ Docker, where nginx forwards `/api`).
 ## Tests and continuous integration
 
 ```bash
-cd backend && pytest && ruff check . && ruff format --check .    # 116 tests
+cd backend && pytest && ruff check . && ruff format --check .    # 120 tests
 cd frontend && npm test && npm run build                         # 44 tests, type check, build
 ```
 
@@ -352,8 +354,8 @@ Each one, with its context, options and reason, is in
 - Station time zone `Antarctica/Palmer` (correct back to 1990, not only today).
 - Long ranges split into calendar months in UTC; at most 366 days per request.
 - Retries only for temporary errors; AEMET errors become `502` or `503` for our users.
-- Cache by UTC day with a "final after 3 days, 3 hours otherwise" rule; stale data rather
-  than an error when AEMET is down.
+- Cache by UTC day: a complete day is final after 3 days, anything else expires after 3
+  hours; stale data rather than an error when AEMET is down.
 - SQLite with the standard library and WAL; one lock per station.
 - React + TypeScript + Recharts, no other libraries; logic in tested pure functions.
 - Two Docker images with nginx in front (one origin for the browser), the cache on a named
@@ -361,13 +363,20 @@ Each one, with its context, options and reason, is in
 
 ## Assumptions and limitations
 
-To confirm with real data:
+Checked with real data (17 December 2026):
 
-- `fhora` is truly UTC: the `Z` suffix says so; a solar radiation peak around local noon
-  would confirm it.
-- AEMET completes a day within 3 days and updates a few times a day: this sets the cache
-  rules, which are settings.
-- Every row belongs to the station that was asked for.
+- `fhora` is truly UTC: the solar radiation curve is centred on solar noon in UTC (see
+  [Source issues](#source-issues-and-how-i-handle-them)).
+- Every row carries the id of the station that was asked for (`identificacion`, seen in 1990
+  and 2024 for Juan Carlos I and in 2024 for Gabriel de Castilla), so rows are not filtered.
+- AEMET does **not** always complete a day within 3 days: it had no data after 13 March
+  2026. The cache was changed for this (an incomplete day is never final).
+
+Still assumed:
+
+- A complete day has 144 measurements (one every 10 minutes, as in every day seen). A day
+  with a missing timestamp would never become final: it would cost one AEMET call every
+  3 hours while someone asks for it, but the data would stay correct.
 
 Known limitations:
 

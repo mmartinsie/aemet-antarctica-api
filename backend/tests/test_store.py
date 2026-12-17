@@ -8,7 +8,7 @@ import pytest
 from factories import make_rows
 
 from aemet_api.processing import clean_rows
-from aemet_api.store import MeasurementStore
+from aemet_api.store import Download, MeasurementStore
 
 JCI, GDC = "89064", "89070"
 DAY = date(2024, 1, 15)
@@ -54,7 +54,7 @@ def test_saving_again_updates_instead_of_duplicating(store) -> None:
 
     assert len(df) == 2
     assert df["vel"].iloc[0] == 9.0
-    assert store.download_times(JCI, [DAY]) == {DAY: utc(2024, 1, 15, 18)}
+    assert store.downloads(JCI, [DAY]) == {DAY: Download(utc(2024, 1, 15, 18), 2)}
 
 
 def test_read_filters_by_station_and_time(store) -> None:
@@ -72,10 +72,22 @@ def test_a_downloaded_day_without_data_is_remembered(store) -> None:
     # AEMET had nothing for that day: the cache must know it already asked.
     store.save(JCI, clean_rows([]), [DAY], downloaded_at=utc(2024, 1, 20))
 
-    times = store.download_times(JCI, [date(2024, 1, 14), DAY])
+    downloads = store.downloads(JCI, [date(2024, 1, 14), DAY])
 
-    assert times == {DAY: utc(2024, 1, 20)}
+    assert downloads == {DAY: Download(utc(2024, 1, 20), 0)}
     assert store.read(JCI, utc(2024, 1, 15), utc(2024, 1, 16)).empty
+
+
+def test_downloads_count_the_measurements_of_each_day(store) -> None:
+    # From 23:50 on the 14th to 00:10 on the 16th: 1 + 144 + 2 measurements.
+    rows = make_rows(utc(2024, 1, 14, 23, 50), 147)
+    days = [date(2024, 1, 14), DAY, date(2024, 1, 16)]
+    store.save(JCI, clean_rows(rows), days, downloaded_at=utc(2024, 1, 20))
+    store.save(GDC, clean_rows(make_rows(utc(2024, 1, 15), 10)), [DAY], utc(2024, 1, 20))
+
+    counts = {day: download.measurements for day, download in store.downloads(JCI, days).items()}
+
+    assert counts == {date(2024, 1, 14): 1, DAY: 144, date(2024, 1, 16): 2}  # GdC not counted
 
 
 def test_check_fails_when_the_schema_is_missing(tmp_path) -> None:

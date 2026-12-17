@@ -148,19 +148,25 @@ One entry per important decision: context, options, choice and reason.
   days, consecutive days together, at most one month per call. Data is cleaned once, before saving.
 - **Reason:** requests overlap (other start, other aggregation), so caching responses would
   download the same data again and again. Days give precise freshness without interval
-  arithmetic. A downloaded day without rows is a real gap at AEMET, so it is not asked again.
+  arithmetic. A downloaded day without rows is remembered too, so a gap at AEMET is not asked
+  again on every request (only once it expires: see the next decision).
 
 ## Cache freshness
 
 - **Context:** AEMET adds or corrects recent data a few times per day; old data does not change.
-- **Options:** one expiry time for everything; never expire; treat final and recent days apart.
-- **Choice:** a day downloaded when it was already 3 days old is final: never downloaded again.
-  Any other day expires after 3 hours. Both are settings (`CACHE_SETTLE_DAYS`,
+  But it can also publish very late: in December 2026 it had no Antarctic data after 13 March
+  2026 (checked with real calls), so "3 days old" does not mean "complete".
+- **Options:** one expiry time for everything; never expire; treat final and recent days apart;
+  final only when old enough and complete.
+- **Choice:** a day is final, never downloaded again, when it was downloaded once it was 3 days
+  old and it has all its 144 measurements. Any other day expires after 3 hours: recent days, and
+  old days that are empty or incomplete. Both times are settings (`CACHE_SETTLE_DAYS`,
   `CACHE_TTL_MINUTES`). Days that have not started yet are never requested.
 - **Reason:** old data is most of what users ask for, and after one download it costs AEMET
-  nothing. Recent data is at most 3 hours behind AEMET. A day becomes final only through a
-  download made after it settled, so data downloaded while incomplete does not stay incomplete.
-  The 3 days are an assumption to check against how late AEMET really completes a day.
+  nothing. Recent data is at most 3 hours behind AEMET, and so is data AEMET publishes months
+  late: a gap is never frozen in the cache. Cost: an incomplete day is asked again at most every
+  3 hours, and only when someone requests it. The count comes from the stored measurements
+  (rows with "NaN" values count: the row exists), so the schema did not change.
 
 ## High availability when AEMET fails
 
